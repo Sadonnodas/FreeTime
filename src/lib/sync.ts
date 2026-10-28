@@ -516,10 +516,23 @@ function watchWrites(): () => void {
 }
 
 /**
- * Wires up the spec's triggers: on focus, after writes (via scheduleSync), and
- * on a slow interval while the app is in front. Nothing here is awaited by the
- * UI, and the interval is cleared when the tab is hidden so a backgrounded
- * phone is not quietly burning battery on Drive calls.
+ * Wires up the spec's triggers: at start, after writes (via scheduleSync), on
+ * the way back to the foreground, when the network returns, and on a slow
+ * interval. Nothing here is awaited by the UI.
+ *
+ * THE INTERVAL IS NOT CLEARED WHEN THE TAB IS HIDDEN — it keeps ticking and
+ * checks `visibilityState` itself, so a hidden tab costs one comparison every
+ * five minutes and makes no Drive calls. (This comment used to claim the timer
+ * was cleared, which it never was. Same outcome, but the next person to read
+ * it would have gone looking for a clearInterval that does not exist.)
+ *
+ * **The same code syncs very differently on the two devices, and that is iOS
+ * rather than anything here.** A browser window behind another window is still
+ * `visible`, so a laptop left open reconciles every five minutes all day — the
+ * same fact that makes the Google token's renewal watch necessary. An
+ * installed app on a phone is SUSPENDED, so its timers do not run at all:
+ * there it syncs when you bring it to the front, ten seconds after an edit,
+ * and on the interval only while you are actually looking at it.
  */
 export function startSync(): () => void {
   const onVisible = () => {
