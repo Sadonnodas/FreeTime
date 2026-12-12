@@ -5,12 +5,13 @@ import { mergeRecords, conflictFileName } from './merge';
 import { getAccessToken, isConnected } from './google/auth';
 import { clearCalendarCache } from './google/calendar';
 import {
-  ensureFolders, list, readFile, readJsonArray, writeFile, writeBlob, readBlob,
+  findOrCreateFolder, list, readFile, readJsonArray, writeFile, writeBlob, readBlob,
   deleteFile, renameFile, DriveAuthError
 } from './google/drive';
+import type { DriveFile } from './google/drive';
+import { DRIVE_FOLDER, DRIVE_NOTES_FOLDER, DRIVE_MEMOS_FOLDER, isGoogleConfigured } from './config';
 import type { Memo } from './types';
 import { fileName } from './memos';
-import { isGoogleConfigured } from './config';
 
 /**
  * Background reconciliation (spec 8).
@@ -176,12 +177,13 @@ async function logOverwrites(table: string, overwrites: { overwritten: Base }[])
  * text is parked under a "(conflict <date>)" name first. Losing a paragraph
  * someone wrote is far worse than leaving two files to reconcile.
  */
-async function syncNotes(token: string, notesFolderId: string, marks: Marks): Promise<void> {
-  const [notes, projects, remote] = await Promise.all([
-    db.notes.toArray(),
-    db.projects.toArray(),
-    list(token, { parentId: notesFolderId })
-  ]);
+async function syncNotes(
+  token: string,
+  notesFolderId: string,
+  remote: DriveFile[],
+  marks: Marks
+): Promise<void> {
+  const [notes, projects] = await Promise.all([db.notes.toArray(), db.projects.toArray()]);
 
   const slug = (name: string) =>
     name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project';
@@ -301,11 +303,14 @@ async function syncNotes(token: string, notesFolderId: string, marks: Marks): Pr
  * everywhere; the audio is fetched on demand the first time you press play, so
  * a laptop does not quietly pull down every recording ever made.
  */
-async function syncMemos(token: string, memosFolderId: string): Promise<void> {
+async function syncMemos(
+  token: string,
+  memosFolderId: string,
+  remoteFile: DriveFile | undefined
+): Promise<void> {
   const local = await db.memos.toArray();
   const localById = new Map(local.map((m) => [m.id, m]));
 
-  const remoteFile = (await list(token, { parentId: memosFolderId, name: 'memos.json' }))[0];
   const remoteMeta = remoteFile ? await readJsonArray<Memo>(token, remoteFile.id) : [];
 
   // Blobs are never serialised, never compared, and never merged.
@@ -507,8 +512,34 @@ export async function syncNow(): Promise<SyncState> {
   setState({ status: 'syncing' });
 
   try {
-    const { folderId, notesFolderId, memosFolderId } = await ensureFolders(token);
-    const remoteFiles = await list(token, { parentId: folderId });
+    /*
+     * WHAT IS LEFT IS A CHAIN, SO THE CHAIN IS WHAT GETS SHORTENED.
+     *
+     * Once the table files stopped being downloaded on a quiet sync, the floor
+     * was seven requests that each waited for the one before: find FreeTime,
+     * find notes, find memos, list FreeTime, list notes, look for memos.json,
+     * read memos.json. Seven requests is nothing; seven round trips in a row
+     * is a second and a half, and it was most of what was still felt.
+     *
+     * Only the first genuinely has to go first. Everything else is arranged by
+     * what it actually depends on:
+     *
+     *   1. the app folder
+     *   2. the two folders inside it, AND its listing — all three need only (1)
+     *   3. the table downloads, the notes listing and the memos lookup — these
+     *      need (2) but not each other
+     *   4. memos.json, which needs its id from (3)
+     *
+     * Four waits instead of seven, with no request added or removed and
+     * nothing about the merging changed.
+     */
+    const folderId = await findOrCreateFolder(token, DRIVE_FOLDER);
+
+    const [notesFolderId, memosFolderId, remoteFiles] = await Promise.all([
+      findOrCreateFolder(token, DRIVE_NOTES_FOLDER, folderId),
+      findOrCreateFolder(token, DRIVE_MEMOS_FOLDER, folderId),
+      list(token, { parentId: folderId })
+    ]);
     const ids: Record<string, string> = {};
 
     /*
@@ -542,30 +573,34 @@ export async function syncNow(): Promise<SyncState> {
 
     // Every table's local rows and, for the ones that need it, its remote
     // contents — fetched together. Nothing is written here.
-    const fetched = await Promise.all(
-      FILES.map(async ({ table, file }) => {
-        const existing = remoteFiles.find((f) => f.name === file);
-        const local = (await (db[table] as never as { toArray(): Promise<Base[]> }).toArray()) ?? [];
-        const print = fingerprint(local);
+    const [fetched, noteFiles, memoFiles] = await Promise.all([
+      Promise.all(
+        FILES.map(async ({ table, file }) => {
+          const existing = remoteFiles.find((f) => f.name === file);
+          const local = (await (db[table] as never as { toArray(): Promise<Base[]> }).toArray()) ?? [];
+          const print = fingerprint(local);
 
-        const mark = seen[file];
-        const settled =
-          !!existing &&
-          !!existing.modifiedTime &&
-          !!mark &&
-          mark.modifiedTime === existing.modifiedTime &&
-          mark.fingerprint === print;
+          const mark = seen[file];
+          const settled =
+            !!existing &&
+            !!existing.modifiedTime &&
+            !!mark &&
+            mark.modifiedTime === existing.modifiedTime &&
+            mark.fingerprint === print;
 
-        return {
-          table,
-          file,
-          existing,
-          local,
-          settled,
-          remote: existing && !settled ? await readJsonArray<Base>(token, existing.id) : []
-        };
-      })
-    );
+          return {
+            table,
+            file,
+            existing,
+            local,
+            settled,
+            remote: existing && !settled ? await readJsonArray<Base>(token, existing.id) : []
+          };
+        })
+      ),
+      list(token, { parentId: notesFolderId }),
+      list(token, { parentId: memosFolderId, name: 'memos.json' })
+    ]);
 
     for (const { table, file, existing, local, settled, remote } of fetched) {
       if (settled && existing) {
@@ -607,8 +642,8 @@ export async function syncNow(): Promise<SyncState> {
       }
     }
 
-    await syncNotes(token, notesFolderId, { seen, next: nextSeen });
-    await syncMemos(token, memosFolderId);
+    await syncNotes(token, notesFolderId, noteFiles, { seen, next: nextSeen });
+    await syncMemos(token, memosFolderId, memoFiles[0]);
 
     const lastSyncAt = now();
     await patchSettings({

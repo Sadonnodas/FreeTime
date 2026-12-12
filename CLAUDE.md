@@ -3412,6 +3412,30 @@ device; there is nothing to build. Memos are the exception, below.
 **Still not built:** `Memo.place` is never filled in, deliberately — see the privacy
 note above.
 
+- **A TEST THAT FAILED ONE RUN IN TWENTY WAS A LEAKED SIDE EFFECT, NOT A
+  TIMING MARGIN** ([auth.test.ts](src/lib/google/auth.test.ts)). It failed as
+  `expected [ Array(1) ] to deeply equal []`, in a different test each time,
+  and it had already been "fixed" twice by widening the idle window.
+  **`renewIfSafe` is started with `void`** — nothing awaits it — and it reaches
+  IndexedDB before it assigns to `location`. So a tick firing near the end of a
+  test is still in flight when that test ends. `location` is a GLOBAL and the
+  next test re-stubs it, so the stray redirect is recorded against whichever
+  test happens to be running by then, which then fails having done nothing
+  wrong. **Capturing the array at stub time does NOT fix it** — tried, and it
+  made no difference, because the call resolves `location` when it happens
+  rather than when it was set up. The drain belongs in `afterEach` BEFORE the
+  globals are restored; after that there is no stub left to catch the
+  assignment and it would reach the real one.
+  **And a deliberate negative cannot be measured against a clock the test does
+  not own.** The same test typed for 25ms at a time against a 300ms window and
+  trusted the wall clock; in a full parallel run the machine can stall longer
+  than that between two `setTimeout(25)`s, at which point the watch sees a real
+  pause and fires correctly. `Date.now` is stubbed now — which is what the idle
+  check actually reads — while real timers keep running underneath, since the
+  renewal awaits IndexedDB and fake timers never let that settle.
+  Confirmed with fifteen consecutive full-suite runs, from ten failures in
+  fifteen before.
+
 - **THE SERVICE WORKER NEVER INSTALLED, so the app was not offline-capable at
   all** ([vite.config.ts](vite.config.ts), [svelte.config.js](svelte.config.js),
   [scripts/check-offline.mjs](scripts/check-offline.mjs)). Asked for as *"we need
@@ -3583,9 +3607,30 @@ note above.
   downloads + 1 notes listing + one read per note + 2 for memos — about 25 with
   three notes, every one of them sequential, and growing by one per note
   forever. The 7 does not grow with notes at all.
-  **Still to do**: `memos.json` is still fetched every pass, `ensureFolders`
-  still costs three (see above for why it is left alone), and possibly Drive's
-  changes feed — `drive.file` is in the accepted scope list for `changes.list` and
+  **AND THE SEVEN THAT REMAIN ARE NO LONGER A CHAIN.** Once the tables stopped
+  being downloaded, the floor was seven requests that each waited for the one
+  before — find FreeTime, find notes, find memos, list FreeTime, list notes,
+  look for memos.json, read it. Seven requests is nothing; seven round trips in
+  a row is a second and a half, and reported back as *"it feels a bit faster
+  indeed"* rather than the step change the request count suggested.
+  Only the first has to go first. The rest are arranged by what they actually
+  depend on: the app folder; then its two subfolders AND its listing; then the
+  table downloads, the notes listing and the memos lookup; then memos.json.
+  **Four waits instead of seven, with no request added or removed.**
+  `ensureFolders` is gone as a wrapper — it had one caller and the overlapping
+  has to happen where the other work is — and `findOrCreateFolder` is exported
+  in its place. The three lookups themselves are unchanged and still
+  deliberate; see above.
+  **Count WAVES, not requests and not peak concurrency.** The first version of
+  this test asserted that two requests overlapped, and it passed against the
+  very mutation it was written to catch: two listings that always ran together
+  keep peak concurrency above 1 however badly everything else is chained. A
+  wave ticks over only when the connection goes quiet and then busy again, and
+  that is the thing being shortened — 4 with the fix, 6 when the folder lookups
+  are put back in a row.
+  **Still to do**: `memos.json` is still fetched every pass, `ensureFolders`'s
+  three lookups still cost a wave each at the front (see above for why they are
+  left alone), and possibly Drive's changes feed — `drive.file` is in the accepted scope list for `changes.list` and
   `changes.getStartPageToken`, but the docs do NOT say whether it returns only
   this app's files, so that needs a live probe before anything is built on it.
   **True push needs a server and cannot be done from here**: `changes.watch`

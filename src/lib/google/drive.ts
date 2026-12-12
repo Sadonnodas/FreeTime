@@ -1,5 +1,3 @@
-import { DRIVE_FOLDER, DRIVE_NOTES_FOLDER, DRIVE_MEMOS_FOLDER } from '../config';
-
 /**
  * Google Drive REST v3, hand-rolled.
  *
@@ -79,7 +77,20 @@ export async function createFolder(
   return (await res.json()).id;
 }
 
-async function findOrCreateFolder(
+/**
+ * A folder by name, made if it is not there.
+ *
+ * Rediscovered on every sync rather than only remembered — clearing site data
+ * must not orphan the user's Drive copy and start a duplicate FreeTime folder
+ * next to it. That is three lookups a sync, and they are deliberate; what
+ * changed is only that sync.ts now runs the two it can run together, and
+ * overlaps them with work that does not depend on them.
+ *
+ * This used to be wrapped in an `ensureFolders` that did all three in a row.
+ * That wrapper is gone rather than left unused: it had exactly one caller, and
+ * a function with no call site is a feature that does not exist.
+ */
+export async function findOrCreateFolder(
   token: string,
   name: string,
   parentId?: string
@@ -87,20 +98,6 @@ async function findOrCreateFolder(
   const found = await list(token, { name, parentId, mimeType: FOLDER_MIME });
   if (found[0]) return found[0].id;
   return createFolder(token, name, parentId);
-}
-
-/**
- * The app's folder, and the notes folder inside it. Rediscovered rather than
- * only remembered — clearing site data must not orphan the user's Drive copy
- * and start a duplicate FreeTime folder next to it.
- */
-export async function ensureFolders(
-  token: string
-): Promise<{ folderId: string; notesFolderId: string; memosFolderId: string }> {
-  const folderId = await findOrCreateFolder(token, DRIVE_FOLDER);
-  const notesFolderId = await findOrCreateFolder(token, DRIVE_NOTES_FOLDER, folderId);
-  const memosFolderId = await findOrCreateFolder(token, DRIVE_MEMOS_FOLDER, folderId);
-  return { folderId, notesFolderId, memosFolderId };
 }
 
 /**

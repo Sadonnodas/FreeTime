@@ -112,7 +112,7 @@ function fakeDrive() {
   let next = 0;
   let inFlight = 0;
   let clock = 0;
-  const seen = { maxConcurrentDownloads: 0, downloads: 0, uploads: 0, downloaded: [] as string[] };
+  const seen = { waves: 0, maxConcurrentDownloads: 0, downloads: 0, uploads: 0, downloaded: [] as string[] };
 
   /** Drive moves a file's modifiedTime whenever it is written. Without that
    *  here, "has the remote changed?" could never be answered wrongly, and the
@@ -140,18 +140,36 @@ function fakeDrive() {
     const url = String(input);
     const method = init.method ?? 'GET';
 
+    /*
+     * Count WAVES, not requests and not peak concurrency.
+     *
+     * What costs the time is how many times the app has to wait for Drive
+     * before it can ask the next thing — seven requests is nothing, seven
+     * round trips in a row is a second and a half. A wave is one batch going
+     * out together, so it ticks over only when the connection goes quiet and
+     * then busy again. Peak concurrency cannot measure this: two listings that
+     * always ran together keep it above 1 however badly everything else is
+     * chained, which is exactly how the first version of this test passed
+     * against the very thing it was meant to catch.
+     */
+    if (inFlight === 0) seen.waves++;
+    inFlight++;
+    await new Promise((r) => setTimeout(r, 0));
+    try {
+      return await route(url, method, init);
+    } finally {
+      inFlight--;
+    }
+  };
+
+  const route = async (url: string, method: string, init: RequestInit): Promise<Response> => {
+
     // Download.
     const media = url.match(new RegExp(`^${API}/files/([^?]+)\\?alt=media$`));
     if (media && method === 'GET') {
-      inFlight++;
       seen.maxConcurrentDownloads = Math.max(seen.maxConcurrentDownloads, inFlight);
       seen.downloads++;
       seen.downloaded.push(files.get(media[1])?.name ?? '?');
-      // A real request is not instant; without a turn of the loop every
-      // download would resolve before the next one started and the overlap
-      // this test is here to measure could never be observed.
-      await new Promise((r) => setTimeout(r, 0));
-      inFlight--;
       return new Response(files.get(media[1])?.content ?? '', { status: 200 });
     }
 
@@ -382,6 +400,29 @@ describe('syncNow against a fake Drive', () => {
       const md = [...drive.files.values()].find((f) => f.name === 'coding.md');
       expect(md?.content).toBe('second draft');
     });
+  });
+
+  /**
+   * The requests a quiet sync still makes are a CHAIN, and the chain is what
+   * costs the time: seven requests is nothing, seven round trips in a row is a
+   * second and a half. Only the first has to go first; the folder lookups, the
+   * listings and the downloads are arranged by what they actually need. If
+   * this drops to 1 they are queueing again.
+   */
+  it('waits on Drive four times, not seven', async () => {
+    const root = drive.put({ name: 'FreeTime', mimeType: FOLDER_MIME, content: '' });
+    for (const { file } of FILES) drive.put({ name: file, parentId: root, content: '[]' });
+
+    await syncNow();
+    await syncNow();
+
+    drive.seen.waves = 0;
+    await syncNow();
+
+    // Find the app folder; then its two subfolders and its listing together;
+    // then the notes listing and the memos lookup together; then memos.json.
+    // Seven requests either way — what changed is how often we wait.
+    expect(drive.seen.waves).toBe(4);
   });
 
   /**
