@@ -118,18 +118,33 @@ async function patchSettings(fields: Partial<Settings>): Promise<void> {
  * edit never leaving this device, which is why it is belt and braces for the
  * sake of a few hundred microseconds.
  */
+function hash(s: string): number {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return h;
+}
+
 function fingerprint(rows: Base[]): string {
   let newest = '';
   let sum = 0;
   for (const row of rows) {
     if (row.updatedAt > newest) newest = row.updatedAt;
-    const s = row.id + row.updatedAt;
-    let h = 0;
-    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
-    sum = (sum + h) | 0;
+    sum = (sum + hash(row.id + row.updatedAt)) | 0;
   }
   return `${rows.length}:${newest}:${sum}`;
 }
+
+/** The same question for one note's prose: is this still the text we wrote? */
+function textPrint(text: string): string {
+  return `${text.length}:${hash(text)}`;
+}
+
+/** The marks carried through a sync: what was true at the end of the last one,
+ *  and what will be true at the end of this one. `next` is written into. */
+type Marks = {
+  seen: Record<string, { modifiedTime: string; fingerprint: string }>;
+  next: Record<string, { modifiedTime: string; fingerprint: string }>;
+};
 
 /** A short, plain-language note for Settings when a near-simultaneous edit was
  *  discarded. Quiet by default — the user is never interrupted for this. */
@@ -161,7 +176,7 @@ async function logOverwrites(table: string, overwrites: { overwritten: Base }[])
  * text is parked under a "(conflict <date>)" name first. Losing a paragraph
  * someone wrote is far worse than leaving two files to reconcile.
  */
-async function syncNotes(token: string, notesFolderId: string): Promise<void> {
+async function syncNotes(token: string, notesFolderId: string, marks: Marks): Promise<void> {
   const [notes, projects, remote] = await Promise.all([
     db.notes.toArray(),
     db.projects.toArray(),
@@ -190,11 +205,58 @@ async function syncNotes(token: string, notesFolderId: string): Promise<void> {
         content: note.markdown,
         mimeType: 'text/markdown'
       });
+      delete marks.next[fileName];
+      continue;
+    }
+
+    /*
+     * ONE READ PER NOTE, EVERY SYNC, WAS THE THING THAT GREW.
+     *
+     * The table files are fifteen however much you write; notes are one file
+     * each, so this loop was the only part of a sync whose cost went up with
+     * use — ten more projects meant ten more round trips on every pass,
+     * forever, purely to compare text that is almost never different.
+     *
+     * The read is still what decides, and it still runs whenever Drive's
+     * `modifiedTime` is not exactly the one we recorded after our own last
+     * write. That is the whole protection: editing a .md in Drive by hand
+     * MOVES that time, so a hand-edit can never take the quiet path and can
+     * never be overwritten without being parked as a "(conflict …)" copy
+     * first. What the mark removes is only the case where nothing has touched
+     * the file since we wrote it and our note still says the same thing.
+     */
+    const mark = marks.seen[fileName];
+    const untouched =
+      !!existing.modifiedTime && !!mark && mark.modifiedTime === existing.modifiedTime;
+
+    if (untouched && mark.fingerprint === textPrint(note.markdown)) continue;
+
+    if (untouched) {
+      // Ours changed, theirs did not. No conflict is possible, so there is
+      // nothing to read and nothing to park.
+      await writeFile(token, {
+        id: existing.id,
+        name: fileName,
+        parentId: notesFolderId,
+        content: note.markdown,
+        mimeType: 'text/markdown'
+      });
+      delete marks.next[fileName];
       continue;
     }
 
     const remoteText = await readFile(token, existing.id);
-    if (remoteText === note.markdown) continue;
+    if (remoteText === note.markdown) {
+      // Identical right now, so this is the moment a mark is earned — which is
+      // what makes the pass after an edit the last one to read this file.
+      if (existing.modifiedTime) {
+        marks.next[fileName] = {
+          modifiedTime: existing.modifiedTime,
+          fingerprint: textPrint(note.markdown)
+        };
+      }
+      continue;
+    }
 
     // Someone edited the .md in Drive directly since we last wrote it. The
     // database has already decided which note wins, so this keeps their text
@@ -216,6 +278,7 @@ async function syncNotes(token: string, notesFolderId: string): Promise<void> {
       content: note.markdown,
       mimeType: 'text/markdown'
     });
+    delete marks.next[fileName];
   }
 }
 
@@ -544,7 +607,7 @@ export async function syncNow(): Promise<SyncState> {
       }
     }
 
-    await syncNotes(token, notesFolderId);
+    await syncNotes(token, notesFolderId, { seen, next: nextSeen });
     await syncMemos(token, memosFolderId);
 
     const lastSyncAt = now();

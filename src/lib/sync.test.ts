@@ -90,7 +90,7 @@ describe('notes across devices', () => {
  */
 import { db } from './db';
 import { syncNow, FILES } from './sync';
-import type { Todo } from './types';
+import type { Todo, Note as NoteRow, Project } from './types';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
@@ -303,6 +303,85 @@ describe('syncNow against a fake Drive', () => {
 
     const remote = [...drive.files.values()].find((f) => f.name === 'todos.json');
     expect(remote?.content).toContain('Typed here afterwards');
+  });
+
+  /**
+   * The notes half, which is the only part of a sync whose cost grew with use:
+   * one file per note, and the old code read every one of them on every pass
+   * purely to compare text.
+   */
+  describe('project notes as .md', () => {
+    const seedNote = async (markdown: string, updatedAt = '2025-01-01T10:00:00.000Z') => {
+      await db.projects.put({
+        id: 'era-1',
+        name: 'Coding',
+        archived: false,
+        createdAt: '2025-01-01T10:00:00.000Z',
+        updatedAt
+      } as Project);
+      await db.notes.put({
+        id: 'n-1',
+        projectId: 'era-1',
+        markdown,
+        createdAt: '2025-01-01T10:00:00.000Z',
+        updatedAt
+      } as NoteRow);
+    };
+
+    it('writes the note out as a readable .md', async () => {
+      await seedNote('# Plans\n\nBuild the thing.');
+
+      await syncNow();
+
+      const md = [...drive.files.values()].find((f) => f.name === 'coding.md');
+      expect(md?.content).toContain('Build the thing.');
+    });
+
+    it('does not read the .md again when nothing has touched it', async () => {
+      await seedNote('# Plans');
+      await syncNow(); // writes it
+      await syncNow(); // reads once, and earns the mark
+
+      drive.seen.downloaded.length = 0;
+      await syncNow();
+
+      expect(drive.seen.downloaded).not.toContain('coding.md');
+    });
+
+    /**
+     * THE RULE THE SHORTCUT MUST NOT BREAK. A .md edited in Drive by hand is
+     * never destroyed — it is parked under a "(conflict …)" name first. Editing
+     * a file moves its modifiedTime, so a hand-edit can never take the quiet
+     * path; if this ever passes while the conflict copy is missing, the
+     * shortcut has started overwriting people's prose.
+     */
+    it('still parks a hand-edited .md before overwriting it', async () => {
+      await seedNote('ours');
+      await syncNow();
+      await syncNow();
+
+      drive.edit('coding.md', 'somebody typed this straight into Drive');
+      await syncNow();
+
+      const parked = [...drive.files.values()].filter((f) => f.name.includes('conflict'));
+      expect(parked).toHaveLength(1);
+      expect(parked[0].content).toBe('somebody typed this straight into Drive');
+
+      const md = [...drive.files.values()].find((f) => f.name === 'coding.md');
+      expect(md?.content).toBe('ours');
+    });
+
+    it('still sends a note edited here', async () => {
+      await seedNote('first draft');
+      await syncNow();
+      await syncNow();
+
+      await db.notes.update('n-1', { markdown: 'second draft', updatedAt: '2026-06-01T10:00:00.000Z' });
+      await syncNow();
+
+      const md = [...drive.files.values()].find((f) => f.name === 'coding.md');
+      expect(md?.content).toBe('second draft');
+    });
   });
 
   /**

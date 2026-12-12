@@ -3559,8 +3559,33 @@ note above.
   **Known and left**: `memos.json` is still fetched every sync, outside the
   table loop, so a quiet pass is one download rather than none. The test says
   so in as many words rather than asserting zero.
-  **Still to do**: stop re-reading every note's `.md` on every pass, and
-  possibly Drive's changes feed — `drive.file` is in the accepted scope list for `changes.list` and
+  **AND THE NOTES STOPPED BEING READ ONE BY ONE** (`textPrint`, `Marks`). The
+  table files are fifteen however much you write; notes are one file each, so
+  this loop was the ONLY part of a sync whose cost grew with use — ten more
+  projects meant ten more round trips on every pass, forever, to compare text
+  that is almost never different.
+  **The read still decides, and it still happens whenever Drive's
+  `modifiedTime` is not exactly the one recorded after our own last write.**
+  That is the whole protection: editing a `.md` in Drive by hand MOVES that
+  time, so a hand-edit can never take the quiet path and can never be
+  overwritten without being parked as a "(conflict …)" copy first. What the
+  mark removes is only the case where nothing has touched the file since we
+  wrote it and our note still says the same thing. When ours changed and
+  theirs did not, no conflict is possible, so it writes without reading.
+  A mark is earned in the slow path when the two turn out identical, which is
+  what makes the pass after an edit the LAST one to read that file.
+  **Pinned by mutation both ways**: disabling the shortcut fails "does not read
+  the .md again"; forcing it always-on fails the conflict-parking test and the
+  note-edited-here test.
+  **MEASURED, with fifteen tables and three notes**: 29 requests on a cold
+  first sync, 12 on the second, and **7 in the steady state** where nothing has
+  changed. The old code's quiet pass was 3 folder lookups + 1 listing + 15
+  downloads + 1 notes listing + one read per note + 2 for memos — about 25 with
+  three notes, every one of them sequential, and growing by one per note
+  forever. The 7 does not grow with notes at all.
+  **Still to do**: `memos.json` is still fetched every pass, `ensureFolders`
+  still costs three (see above for why it is left alone), and possibly Drive's
+  changes feed — `drive.file` is in the accepted scope list for `changes.list` and
   `changes.getStartPageToken`, but the docs do NOT say whether it returns only
   this app's files, so that needs a live probe before anything is built on it.
   **True push needs a server and cannot be done from here**: `changes.watch`
