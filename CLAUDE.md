@@ -3529,10 +3529,38 @@ note above.
   answers by uploading everything again somewhere wrong. Three requests of
   forty is the smallest win on the list and the only one with a way to lose
   data, so it waits.
-  **Still to do**: skip a table whose `modifiedTime` has not moved since the
-  last sync (today a quiet sync costs exactly as much as a busy one), stop
-  re-reading every note's `.md` on every pass, and possibly Drive's changes
-  feed — `drive.file` is in the accepted scope list for `changes.list` and
+  **AND A QUIET SYNC NOW COSTS ALMOST NOTHING** (`Settings.driveSeen`,
+  `fingerprint` in sync.ts). Every pass used to download all fifteen files in
+  order to discover that fourteen had not changed; the listing already carried
+  each file's `modifiedTime` and it was being thrown away.
+  **A file is skipped only when BOTH sides are provably the same as they were
+  at the end of a sync that left them equal** — Drive's `modifiedTime` is
+  byte-identical to the one recorded then, and our own table still fingerprints
+  the same. No record, no modifiedTime, file missing, either side moved: full
+  path. The mark is written ONLY where no upload was needed, which is exactly
+  the case where the two were found identical, and DELETED whenever we upload,
+  since Drive's new time belongs to our own write and is not reported back.
+  That costs one extra download next pass for the one or two files that
+  actually changed; the alternative was widening `writeFile` for every caller
+  to save a request on a file that just changed anyway.
+  **The fingerprint is count, newest `updatedAt`, and a sum**, and each part
+  closes a hole the others leave: rows appearing or being hard-deleted, an edit
+  (every write bumps `updatedAt` — the second thing after the merge to lean on
+  that hard rule), and the contrived case of one row added and another removed
+  in the same window. Added rather than concatenated so Dexie's row order
+  cannot change the answer. **Being wrong in the "looks unchanged when it is
+  not" direction means an edit never leaving the device**, which is why it is
+  belt and braces for a few hundred microseconds.
+  **Both directions are pinned by mutation, not by assertion.** Forcing the
+  skip off fails the "downloads nothing" test; forcing it always-on fails all
+  six syncNow tests including both of the ones that exist to prove an edit
+  still travels — a change made elsewhere still arrives, and a change made here
+  still goes up when the remote has not moved.
+  **Known and left**: `memos.json` is still fetched every sync, outside the
+  table loop, so a quiet pass is one download rather than none. The test says
+  so in as many words rather than asserting zero.
+  **Still to do**: stop re-reading every note's `.md` on every pass, and
+  possibly Drive's changes feed — `drive.file` is in the accepted scope list for `changes.list` and
   `changes.getStartPageToken`, but the docs do NOT say whether it returns only
   this app's files, so that needs a live probe before anything is built on it.
   **True push needs a server and cannot be done from here**: `changes.watch`

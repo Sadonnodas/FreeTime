@@ -102,6 +102,7 @@ interface FakeFile {
   parentId?: string;
   mimeType?: string;
   content: string;
+  modifiedTime: string;
 }
 
 /** A Drive that lives in a Map. Counts how many downloads overlap, which is
@@ -110,12 +111,26 @@ function fakeDrive() {
   const files = new Map<string, FakeFile>();
   let next = 0;
   let inFlight = 0;
-  const seen = { maxConcurrentDownloads: 0, downloads: 0, uploads: 0 };
+  let clock = 0;
+  const seen = { maxConcurrentDownloads: 0, downloads: 0, uploads: 0, downloaded: [] as string[] };
 
-  const put = (f: Omit<FakeFile, 'id'>) => {
+  /** Drive moves a file's modifiedTime whenever it is written. Without that
+   *  here, "has the remote changed?" could never be answered wrongly, and the
+   *  skip below would look correct whatever it did. */
+  const stamp = () => new Date(Date.UTC(2026, 0, 1, 0, 0, ++clock)).toISOString();
+
+  const put = (f: Omit<FakeFile, 'id' | 'modifiedTime'>) => {
     const id = `f${++next}`;
-    files.set(id, { ...f, id });
+    files.set(id, { ...f, id, modifiedTime: stamp() });
     return id;
+  };
+
+  /** Edit a file the way another device would: new content, new time. */
+  const edit = (name: string, content: string) => {
+    const f = [...files.values()].find((x) => x.name === name);
+    if (!f) throw new Error(`fake Drive has no ${name}`);
+    f.content = content;
+    f.modifiedTime = stamp();
   };
 
   const json = (body: unknown) =>
@@ -131,6 +146,7 @@ function fakeDrive() {
       inFlight++;
       seen.maxConcurrentDownloads = Math.max(seen.maxConcurrentDownloads, inFlight);
       seen.downloads++;
+      seen.downloaded.push(files.get(media[1])?.name ?? '?');
       // A real request is not instant; without a turn of the loop every
       // download would resolve before the next one started and the overlap
       // this test is here to measure could never be observed.
@@ -151,7 +167,7 @@ function fakeDrive() {
           (parent === undefined || f.parentId === parent) &&
           (!wantsFolder || f.mimeType === FOLDER_MIME)
       );
-      return json({ files: matches.map((f) => ({ id: f.id, name: f.name, modifiedTime: '2026-01-01T00:00:00.000Z' })) });
+      return json({ files: matches.map((f) => ({ id: f.id, name: f.name, modifiedTime: f.modifiedTime })) });
     }
 
     // Create a folder.
@@ -174,14 +190,17 @@ function fakeDrive() {
     if (patch && method === 'PATCH') {
       seen.uploads++;
       const f = files.get(patch[1]);
-      if (f) f.content = String(init.body);
+      if (f) {
+        f.content = String(init.body);
+        f.modifiedTime = stamp();
+      }
       return json({ id: patch[1] });
     }
 
     throw new Error(`fake Drive got an unexpected ${method} ${url}`);
   };
 
-  return { files, put, handler, seen };
+  return { files, put, edit, handler, seen };
 }
 
 const todo = (over: Partial<Todo> & { id: string }): Todo => ({
@@ -233,6 +252,57 @@ describe('syncNow against a fake Drive', () => {
 
     const uploaded = [...drive.files.values()].find((f) => f.name === 'todos.json');
     expect(uploaded?.content).toContain('Written on the phone');
+  });
+
+  /**
+   * The three below are about skipping work, and the two that matter are the
+   * ones proving an edit still travels. Being wrong in the other direction —
+   * deciding nothing changed when something did — means a to-do that quietly
+   * never leaves the device it was written on, which is the worst failure this
+   * file has.
+   */
+  it('downloads nothing on a second sync when neither side moved', async () => {
+    const root = drive.put({ name: 'FreeTime', mimeType: FOLDER_MIME, content: '' });
+    for (const { file } of FILES) drive.put({ name: file, parentId: root, content: '[]' });
+
+    await syncNow();
+    expect(drive.seen.downloaded).toEqual(expect.arrayContaining(FILES.map((f) => f.file)));
+
+    drive.seen.downloaded.length = 0;
+    await syncNow();
+
+    // Not "downloaded nothing": memos.json is fetched outside the table loop
+    // and is not covered by this yet. What must be true is that no TABLE was
+    // fetched again, which is where the fifteen round trips were.
+    const tablesRefetched = drive.seen.downloaded.filter((n) => FILES.some((f) => f.file === n));
+    expect(tablesRefetched).toEqual([]);
+  });
+
+  it('still picks up a change made on the other device', async () => {
+    const root = drive.put({ name: 'FreeTime', mimeType: FOLDER_MIME, content: '' });
+    for (const { file } of FILES) drive.put({ name: file, parentId: root, content: '[]' });
+
+    await syncNow();
+
+    // Somebody else's laptop writes a to-do and Drive moves the file's time.
+    drive.edit('todos.json', JSON.stringify([todo({ id: 't-later', title: 'Added elsewhere' })]));
+    await syncNow();
+
+    expect((await db.todos.toArray()).map((t) => t.title)).toContain('Added elsewhere');
+  });
+
+  it('still sends a local edit when the remote has not moved', async () => {
+    const root = drive.put({ name: 'FreeTime', mimeType: FOLDER_MIME, content: '' });
+    for (const { file } of FILES) drive.put({ name: file, parentId: root, content: '[]' });
+
+    await syncNow();
+
+    // Nothing happened on Drive; the change is entirely on this device.
+    await db.todos.put(todo({ id: 't-here', title: 'Typed here afterwards', updatedAt: '2026-06-01T10:00:00.000Z' }));
+    await syncNow();
+
+    const remote = [...drive.files.values()].find((f) => f.name === 'todos.json');
+    expect(remote?.content).toContain('Typed here afterwards');
   });
 
   /**

@@ -692,6 +692,16 @@ export interface Settings {
   driveFolderId?: string;
   driveNotesFolderId?: string;
   driveFileIds?: Record<string, string>;
+  /**
+   * Per Drive file: the `modifiedTime` it had, and the fingerprint our own
+   * table had, at the end of a sync that left the two IDENTICAL. That is the
+   * only claim it makes, and it is what lets the next sync skip a file whose
+   * both sides still match — see `fingerprint` in sync.ts.
+   *
+   * Safe to lose: an absent entry means "check properly", which is exactly
+   * what every sync did before this existed.
+   */
+  driveSeen?: Record<string, { modifiedTime: string; fingerprint: string }>;
 
   lastSyncAt?: string;
   lastMonthlySummaryShown?: string; // YYYY-MM

@@ -98,6 +98,39 @@ async function patchSettings(fields: Partial<Settings>): Promise<void> {
   else await db.settings.add({ id: 'settings', ...fields, updatedAt: t });
 }
 
+/**
+ * A cheap stand-in for "what this table currently holds".
+ *
+ * Used for one decision only: has our side changed since the last sync that
+ * left us equal to Drive? So it has to change whenever the table's content
+ * does, and it does not have to be a real hash.
+ *
+ * Three parts, because any one alone has a hole. The COUNT catches rows
+ * appearing or being hard-deleted. The NEWEST `updatedAt` catches an edit,
+ * since every write in this app bumps it — that is a hard rule, and this is
+ * the second thing relying on it after the merge itself. The SUM catches the
+ * contrived rest: one row added and another removed in the same window, where
+ * the count comes back level and the newest timestamp is unmoved. It is added
+ * rather than concatenated so the order Dexie happens to return rows in cannot
+ * change the answer.
+ *
+ * Being wrong in the "looks unchanged when it is not" direction would mean an
+ * edit never leaving this device, which is why it is belt and braces for the
+ * sake of a few hundred microseconds.
+ */
+function fingerprint(rows: Base[]): string {
+  let newest = '';
+  let sum = 0;
+  for (const row of rows) {
+    if (row.updatedAt > newest) newest = row.updatedAt;
+    const s = row.id + row.updatedAt;
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+    sum = (sum + h) | 0;
+  }
+  return `${rows.length}:${newest}:${sum}`;
+}
+
 /** A short, plain-language note for Settings when a near-simultaneous edit was
  *  discarded. Quiet by default — the user is never interrupted for this. */
 async function logOverwrites(table: string, overwrites: { overwritten: Base }[]): Promise<void> {
@@ -415,21 +448,68 @@ export async function syncNow(): Promise<SyncState> {
     const remoteFiles = await list(token, { parentId: folderId });
     const ids: Record<string, string> = {};
 
-    // Every table's remote contents, fetched at once. Nothing is written here.
+    /*
+     * WHAT A QUIET SYNC COSTS, which until now was the same as a busy one.
+     *
+     * Every pass downloaded all fifteen files in order to discover that
+     * fourteen of them had not changed. The listing above already carries each
+     * file's `modifiedTime` and it was being thrown away.
+     *
+     * So a file is skipped when BOTH sides are provably the same as they were
+     * at the end of a sync that left them equal: Drive's `modifiedTime` is
+     * byte-identical to the one recorded then, and our own table still
+     * fingerprints the same. Anything else — no record, no modifiedTime, the
+     * file missing from Drive, either side moved — takes the full path.
+     *
+     * THE INVARIANT IS WRITTEN AT THE OTHER END. `nextSeen[file]` is set only
+     * where no upload was needed, which is precisely the case where local and
+     * remote were found to be identical, and it is DELETED whenever we upload,
+     * because Drive's new modifiedTime belongs to our own write and we were
+     * not told it. The cost of that is one extra download, next sync, for the
+     * one or two files that actually changed. The alternative was asking Drive
+     * to hand the new time back on every write, which widens drive.ts's API
+     * for every caller to save a request on a file that just changed anyway.
+     *
+     * A sync that throws partway writes no settings at all, so a half-finished
+     * pass leaves the old marks in place and the next one re-checks everything.
+     */
+    const saved = await settings();
+    const seen = saved?.driveSeen ?? {};
+    const nextSeen: Record<string, { modifiedTime: string; fingerprint: string }> = { ...seen };
+
+    // Every table's local rows and, for the ones that need it, its remote
+    // contents — fetched together. Nothing is written here.
     const fetched = await Promise.all(
       FILES.map(async ({ table, file }) => {
         const existing = remoteFiles.find((f) => f.name === file);
+        const local = (await (db[table] as never as { toArray(): Promise<Base[]> }).toArray()) ?? [];
+        const print = fingerprint(local);
+
+        const mark = seen[file];
+        const settled =
+          !!existing &&
+          !!existing.modifiedTime &&
+          !!mark &&
+          mark.modifiedTime === existing.modifiedTime &&
+          mark.fingerprint === print;
+
         return {
           table,
           file,
           existing,
-          remote: existing ? await readJsonArray<Base>(token, existing.id) : []
+          local,
+          settled,
+          remote: existing && !settled ? await readJsonArray<Base>(token, existing.id) : []
         };
       })
     );
 
-    for (const { table, file, existing, remote } of fetched) {
-      const local = (await (db[table] as never as { toArray(): Promise<Base[]> }).toArray()) ?? [];
+    for (const { table, file, existing, local, settled, remote } of fetched) {
+      if (settled && existing) {
+        // Neither side has moved since they were last found identical.
+        ids[file] = existing.id;
+        continue;
+      }
 
       const { merged, overwrites, localChanged, remoteChanged } = mergeRecords(local, remote);
 
@@ -451,8 +531,16 @@ export async function syncNow(): Promise<SyncState> {
           content: JSON.stringify(merged, null, 2)
         });
         ids[file] = id;
+        // Drive's modifiedTime is now our own write's, and it was not reported
+        // back. Forget the mark rather than record one that is a guess.
+        delete nextSeen[file];
       } else if (existing) {
         ids[file] = existing.id;
+        // Nothing needed sending, which is the same as saying the two sides
+        // are identical right now. That is the only moment a mark is earned.
+        if (existing.modifiedTime) {
+          nextSeen[file] = { modifiedTime: existing.modifiedTime, fingerprint: fingerprint(merged) };
+        }
       }
     }
 
@@ -464,6 +552,7 @@ export async function syncNow(): Promise<SyncState> {
       driveFolderId: folderId,
       driveNotesFolderId: notesFolderId,
       driveFileIds: ids,
+      driveSeen: nextSeen,
       lastSyncAt
     });
 
