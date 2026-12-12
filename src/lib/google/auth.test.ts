@@ -57,7 +57,29 @@ beforeEach(async () => {
   assigned = [];
 });
 
-afterEach(() => vi.unstubAllGlobals());
+/*
+ * LET ANY RENEWAL IN FLIGHT LAND BEFORE THE NEXT TEST BEGINS.
+ *
+ * This is what made this file fail about one run in twenty, and it was read as
+ * a timing margin twice and widened twice. It is not a margin.
+ *
+ * `renewIfSafe` is started with `void` — nothing awaits it — and it reaches
+ * IndexedDB before assigning to `location`. A tick firing near the end of a
+ * test can therefore still be in flight when the test ends. `location` is a
+ * GLOBAL and the next test re-stubs it, so the stray redirect is recorded
+ * against whichever test happens to be running by then, and fails there as
+ * `expected [ Array(1) ] to deeply equal []` — in a test that did nothing
+ * wrong. Capturing the array at stub time does not help for the same reason:
+ * the call resolves `location` when it happens, not when it was set up.
+ *
+ * So the drain goes here, BEFORE the globals are restored: afterwards there is
+ * no stub left to catch the assignment and it would reach the real one.
+ * `beforeEach` then clears the array, so anything that did land is discarded.
+ */
+afterEach(async () => {
+  await new Promise((r) => setTimeout(r, 40));
+  vi.unstubAllGlobals();
+});
 
 describe('renewing when the app comes back to the front', () => {
   it('goes to Google when a suspended app returns with a dead token', async () => {
@@ -119,17 +141,43 @@ describe('renewing when the app comes back to the front', () => {
     stubBrowser();
     await expiredSession();
 
-    // The idle window is deliberately far longer than the gap between
-    // keystrokes here: a tighter margin would make this test fail whenever the
-    // machine stalled for a moment rather than when the code was wrong.
+    /*
+     * THE CLOCK IS CONTROLLED, THE TIMERS ARE NOT, and the split is the whole
+     * point.
+     *
+     * This used to type for 25ms at a time against a 300ms idle window and
+     * trust the wall clock to keep the gaps short. It did not: in a full
+     * parallel run the machine can stall for longer than that between two
+     * `setTimeout(25)`s, the watch then sees a genuine pause, and it fires —
+     * correctly. The test failed about one run in twenty, always as
+     * `expected [ Array(1) ] to deeply equal []`, and widening the margin only
+     * made it rarer. **A deliberate negative cannot be measured against a
+     * clock the test does not own.**
+     *
+     * So `Date.now` is stubbed, which is what the idle check actually reads,
+     * while real timers keep running underneath — the renewal awaits
+     * IndexedDB, and fake timers never let that settle (that one cost a hung
+     * run to learn). The keystrokes are then 25ms apart BY DEFINITION, so this
+     * half cannot be flaky however loaded the machine is.
+     *
+     * The clock starts ten seconds in the past so that putting it back makes
+     * the pause real and the second half can run against the true clock,
+     * where `vi.waitFor` behaves normally.
+     */
+    const clock = vi.spyOn(Date, 'now');
+    let now = Date.now() - 10_000;
+    clock.mockImplementation(() => now);
+
     const stop = startRenewalWatch({ every: 5, idle: 300 });
     for (let i = 0; i < 6; i++) {
-      await new Promise((r) => setTimeout(r, 25));
+      now += 25;
       listeners.get('keydown')!();
+      await new Promise((r) => setTimeout(r, 5));
     }
     expect(assigned).toEqual([]);
 
     // Hands off, and the next look takes it.
+    clock.mockRestore();
     await vi.waitFor(() => expect(assigned).toHaveLength(1));
     stop();
   });
