@@ -3488,6 +3488,57 @@ note above.
   build being left behind — so it now asks the registration to update and hands
   over properly, falling back to the reload only when there is no worker.
 
+- **SYNC IS BEING MADE FASTER, AND THE FIRST PIECE IS THAT DOWNLOADS NOW GO
+  TOGETHER** ([sync.ts](src/lib/sync.ts), [sync.test.ts](src/lib/sync.test.ts)).
+  Asked for as *"I feel like the syncing part should be faster on both devices,
+  like opening google drive on my phone or my laptop, they will always show the
+  same thing instantly."*
+  **Where the ten to fifteen seconds went.** Counted from the code, not guessed:
+  three folder lookups, one listing, fifteen table downloads, up to fifteen
+  uploads, a listing plus ONE READ PER NOTE, and the memos pass — around forty
+  round trips, every one of them waiting for the last. At roughly 250ms each
+  that is the reported number almost exactly. **It is latency, not payload**:
+  to-dos, ideas, habits and logs are already one file each, so a thousand more
+  to-dos add no requests at all. What grows is notes and memos.
+  **This commit does the downloads.** `syncNow` fetches all fifteen table files
+  at once and then merges and uploads one at a time. The old comment defended
+  being sequential — *"ten concurrent uploads to Drive invites rate limiting,
+  and there is no deadline here worth defending"* — and half of it still holds,
+  which is why the WRITES are still a plain loop. The other half stopped being
+  true the moment a sync took long enough to notice. Fifteen parallel GETs are
+  nothing to Drive, which counts requests per minute in the thousands.
+  It also makes failure cleaner: fetch-then-merge writes NOTHING when a
+  download dies halfway, where the old loop had already merged and uploaded
+  every table before the one that failed.
+  **`syncNow` had no test at all before this**, which is why the suite went on
+  passing while the orchestration was whatever it happened to be. There is now
+  a fake Drive served over a stubbed `fetch`, so the real drive.ts and the real
+  syncNow run against real IndexedDB — the same trick as fake-indexeddb, a
+  working boundary rather than a stand-in for the thing being tested.
+  **Deliberately not `vi.mock`**: nothing else in this repo mocks a module, and
+  mocking drive.ts would stop testing the code most likely to break. The
+  concurrency assertion was checked by making the loop sequential again, where
+  it fails with "expected 1 to be greater than 1".
+  **`ensureFolders` was the obvious next three requests and is NOT being
+  touched yet.** Its own comment says the folders are *"rediscovered rather
+  than only remembered — clearing site data must not orphan the user's Drive
+  copy and start a duplicate FreeTime folder next to it"*, and the saved
+  `driveFolderId` really is written on every sync and never read. Trusting it
+  blindly is not safe: a folder deleted or moved by hand in Drive would leave
+  `list` returning nothing, which the merge reads as "remote is empty" and
+  answers by uploading everything again somewhere wrong. Three requests of
+  forty is the smallest win on the list and the only one with a way to lose
+  data, so it waits.
+  **Still to do**: skip a table whose `modifiedTime` has not moved since the
+  last sync (today a quiet sync costs exactly as much as a busy one), stop
+  re-reading every note's `.md` on every pass, and possibly Drive's changes
+  feed — `drive.file` is in the accepted scope list for `changes.list` and
+  `changes.getStartPageToken`, but the docs do NOT say whether it returns only
+  this app's files, so that needs a live probe before anything is built on it.
+  **True push needs a server and cannot be done from here**: `changes.watch`
+  requires a public HTTPS endpoint with a valid certificate to receive the
+  notification POST, which a static site on Pages cannot host.
+
 **A waiting service worker can wedge forever on an installed iOS app.** Cost a round
 trip to learn, so: a worker that does not `skipWaiting` stays in *waiting* until every
 client it would control has gone away, and on an iOS home-screen app that moment may

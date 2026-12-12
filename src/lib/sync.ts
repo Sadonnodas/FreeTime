@@ -21,7 +21,7 @@ import { isGoogleConfigured } from './config';
  */
 
 /** Table name in Dexie -> file name in Drive. The Drive names are the spec's. */
-const FILES: { table: keyof typeof db & string; file: string }[] = [
+export const FILES: { table: keyof typeof db & string; file: string }[] = [
   { table: 'projects', file: 'projects.json' },
   { table: 'todos', file: 'todos.json' },
   { table: 'ideas', file: 'ideas.json' },
@@ -359,8 +359,20 @@ export async function downloadMemoAudio(memoId: string): Promise<Blob | null> {
  * One full pass: pull every file, merge per record, write back whatever
  * changed on either side.
  *
- * Runs sequentially rather than in parallel — ten concurrent uploads to Drive
- * invites rate limiting, and there is no deadline here worth defending.
+ * DOWNLOADS GO TOGETHER, UPLOADS GO ONE AT A TIME, and the split is the point.
+ *
+ * This used to be wholly sequential, on the reasoning that "ten concurrent
+ * uploads to Drive invites rate limiting, and there is no deadline here worth
+ * defending". The first half of that is still true and is why the writes below
+ * are still a plain loop. The second half stopped being true the moment a sync
+ * took long enough to notice: fifteen tables fetched one after another is
+ * fifteen round trips to wait through, and reported as *"syncing now takes
+ * about 10 to 15 seconds"*. Fifteen parallel GETs are one wait and are nothing
+ * to Drive, which counts requests per minute in the thousands.
+ *
+ * It also makes a failure cleaner than it was. Fetch-then-merge means a
+ * download that dies halfway writes NOTHING, where the old loop had already
+ * merged and uploaded the tables it got to before the one that failed.
  */
 export async function syncNow(): Promise<SyncState> {
   // The calendar is a read, not part of Drive reconciliation — but "sync" is
@@ -403,10 +415,21 @@ export async function syncNow(): Promise<SyncState> {
     const remoteFiles = await list(token, { parentId: folderId });
     const ids: Record<string, string> = {};
 
-    for (const { table, file } of FILES) {
-      const existing = remoteFiles.find((f) => f.name === file);
+    // Every table's remote contents, fetched at once. Nothing is written here.
+    const fetched = await Promise.all(
+      FILES.map(async ({ table, file }) => {
+        const existing = remoteFiles.find((f) => f.name === file);
+        return {
+          table,
+          file,
+          existing,
+          remote: existing ? await readJsonArray<Base>(token, existing.id) : []
+        };
+      })
+    );
+
+    for (const { table, file, existing, remote } of fetched) {
       const local = (await (db[table] as never as { toArray(): Promise<Base[]> }).toArray()) ?? [];
-      const remote = existing ? await readJsonArray<Base>(token, existing.id) : [];
 
       const { merged, overwrites, localChanged, remoteChanged } = mergeRecords(local, remote);
 
