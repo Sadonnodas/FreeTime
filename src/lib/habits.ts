@@ -118,6 +118,37 @@ export function habitWeek(
 }
 
 /** The order habits are drawn in: where they were dragged to, then oldest first. */
+/**
+ * Does ticking this habit leave nothing unsettled?
+ *
+ * The condition behind "Every habit, done." It lives here rather than inline in
+ * the page because it got this wrong: the page asked `!done` — meaning not done
+ * TODAY — and then counted the habits that were not SETTLED, which is a
+ * different question the moment a habit has a rhythm. A weekly habit whose
+ * three are already in is settled for the rest of the week while still being
+ * un-ticked today, so tapping it passed the first test and was absent from the
+ * second — and "only one left unsettled" then meant some OTHER habit, which
+ * stayed unsettled while the app said they were all done.
+ *
+ * Reported from a real evening: three daily habits with one still open, two
+ * weekly ones, and ticking the second weekly one said every habit was done.
+ *
+ * So both halves are asked of the SAME habit. A tap on something already
+ * settled clears nothing and is not a transition — which is the rule the whole
+ * celebration rests on: the moment is celebrated, never the state, or opening
+ * the app to an evening's finished work would throw confetti at you for it.
+ */
+export function clearsHabits(
+  habitIds: string[],
+  settledIds: ReadonlySet<string>,
+  tappedId: string
+): boolean {
+  // Already settled: this tap changes nothing, so nothing has just been cleared.
+  if (settledIds.has(tappedId)) return false;
+  // Everything else must already be settled; this one is about to be.
+  return habitIds.every((id) => id === tappedId || settledIds.has(id));
+}
+
 export const byHabitOrder = (a: Habit, b: Habit): number =>
   (a.order ?? Infinity) - (b.order ?? Infinity) || a.createdAt.localeCompare(b.createdAt);
 

@@ -16,7 +16,7 @@
     canUnlockOneMore, unlockOneMore, reopenDayIfIncomplete, DayFullError, STARTING_SLOTS,
     reorderDay, reorderDayList, byDayList
   } from '$lib/day';
-  import { byHabitOrder, habitColor, habitWeek, ON_COLOR } from '$lib/habits';
+  import { byHabitOrder, clearsHabits, habitColor, habitWeek, ON_COLOR } from '$lib/habits';
   import { milestoneToday, type Milestone } from '$lib/milestones';
   import WhenPicker from '$lib/components/WhenPicker.svelte';
   import ByPicker from '$lib/components/ByPicker.svelte';
@@ -446,6 +446,9 @@
    * giving it a rhythm. A daily one settles exactly as before.
    */
   const habitSettled = (h: Habit) => habitsDone.has(h.id) || !!weekByHabit.get(h.id)?.met;
+  /** Settled right now, for clearsHabits — see habits.ts for why it is asked of
+   *  the tapped habit as well as of the rest. */
+  const settledIds = $derived(new Set(habits.filter(habitSettled).map((h) => h.id)));
 
   /**
    * Every-day habits and the ones with a rhythm, drawn as two groups.
@@ -457,6 +460,7 @@
    * because a heading over the only group there is costs a line of the calmest
    * screen in the app and says nothing.
    */
+  const habitIds = $derived(habits.map((h) => h.id));
   const dailyHabits = $derived(habits.filter((h) => !h.timesPerWeek));
   const weeklyHabits = $derived(habits.filter((h) => !!h.timesPerWeek));
   const split = $derived(dailyHabits.length > 0 && weeklyHabits.length > 0);
@@ -1401,8 +1405,10 @@
                 // wrong thing.
                 if (!done) celebrate(habit.id);
                 // Settled covers both kinds: done today for an every-day
-                // habit, and the week's rhythm kept for one that has a rhythm.
-                if (!done && habits.filter((h) => !habitSettled(h)).length === 1) {
+                // habit, and the week's rhythm kept for one that has a rhythm —
+                // and it is asked of THIS habit too, which is what the first
+                // version missed. See clearsHabits in habits.ts.
+                if (clearsHabits(habitIds, settledIds, habit.id)) {
                   cheerSection('habits');
                 }
                 void toggleHabitLog(habit.id).then((logged) => {

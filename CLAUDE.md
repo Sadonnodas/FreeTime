@@ -256,6 +256,41 @@ Do not "fix" these without talking to Toon first.
 
 ## Traps, found the hard way
 
+- **"NOT DONE TODAY" AND "NOT SETTLED" ARE TWO QUESTIONS, and asking one about
+  this habit and the other about the rest said every habit was done when one
+  plainly was not** ([habits.ts](src/lib/habits.ts) `clearsHabits`,
+  [habits.test.ts](src/lib/habits.test.ts)). Reported as a question rather than
+  a bug, which is the only reason it was caught: *"I have 3 daily habits and 2
+  weekly ones and I just did all my weekly ones but only 2 of my 3 daily ones
+  but I still got a message saying 'all habits done'. Did it say all done
+  because the weekly ones were done or is it a real mistake?"* A real mistake.
+  The guard was `!done && habits.filter((h) => !habitSettled(h)).length === 1`,
+  and the two halves are about different things. `done` is done TODAY;
+  `habitSettled` is done today OR the week's rhythm already kept — the
+  distinction `timesPerWeek` exists to draw. **A weekly habit whose three are
+  already in is settled while still being un-ticked today**, so ticking it
+  passed `!done` and was absent from the unsettled count, and "only one left"
+  then meant some OTHER habit, which stayed unsettled while the app
+  congratulated you. The daily habit sitting there un-ticked was the proof.
+  **Both halves are asked of the same habit now**, and a tap on something
+  already settled clears nothing — which is the rule the whole celebration
+  rests on: the TRANSITION is celebrated, never the state.
+  **The sibling guard was right, and the difference is worth seeing.** The day
+  list's `dayListOpen === 1` sits inside the not-done branch, so the row being
+  tapped is provably one of the rows it counted. There is one predicate there
+  and two here, which is the whole bug.
+  **Lifted out of the component to be testable**, which this file had already
+  flagged as the right refactor for exactly this shape of thing (see the
+  quick-notes sort, still inline, still untested). Five tests, and both halves
+  pinned by mutation: the old counting rule fails the reported evening, and
+  dropping the already-settled guard fails the extra-tap case.
+  **Then checked in the browser anyway**, because a tested predicate wired up
+  wrongly is this repo's most repeated failure — three daily and two weekly
+  habits, the second weekly one's rhythm met on the Friday, ticked on the
+  Saturday: no message, the daily habit still open; then ticking that daily one
+  did celebrate, dinosaur and all.
+
+
 - **THE RELOAD THAT INSTALLS AN UPDATE IS ANSWERED BY THE SERVICE WORKER, so it
   hands back the build it is trying to leave** ([pwa.ts](src/lib/pwa.ts)
   `apply`, `tookControl`, `controllerAtLoad`). Reported as *"every time I update

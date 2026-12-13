@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  buildCycles, heatmapWeeks, type Cycle, recentDays, timesThisWeek, habitWeek, rhythmLabel
+  buildCycles, heatmapWeeks, type Cycle, recentDays, timesThisWeek, habitWeek, rhythmLabel,
+  clearsHabits
 } from './habits';
 import type { Habit, HabitStateChange, HabitState } from './types';
 
@@ -200,5 +201,46 @@ describe('a habit with a rhythm of its own', () => {
     expect(rhythmLabel(1)).toBe('Once a week');
     expect(rhythmLabel(2)).toBe('Twice a week');
     expect(rhythmLabel(3)).toBe('3 times a week');
+  });
+});
+
+describe('clearsHabits', () => {
+  /*
+   * THE REPORTED EVENING. Three daily habits with one still un-ticked, two
+   * weekly ones, and the second weekly habit's rhythm already met earlier in
+   * the week — so it was settled while still being un-ticked today. Ticking it
+   * said "Every habit, done." with a daily habit plainly still open.
+   */
+  it('does not clear the section when the tapped habit was already settled', () => {
+    const ids = ['daily-1', 'daily-2', 'daily-3', 'weekly-1', 'weekly-2'];
+    // daily-3 is the one still open; weekly-2's rhythm is already in.
+    const settled = new Set(['daily-1', 'daily-2', 'weekly-1', 'weekly-2']);
+    expect(clearsHabits(ids, settled, 'weekly-2')).toBe(false);
+  });
+
+  it('clears the section when the tapped habit is the last one unsettled', () => {
+    const ids = ['daily-1', 'daily-2', 'daily-3', 'weekly-1', 'weekly-2'];
+    const settled = new Set(['daily-1', 'daily-2', 'weekly-1', 'weekly-2']);
+    expect(clearsHabits(ids, settled, 'daily-3')).toBe(true);
+  });
+
+  it('does not clear while another habit is still unsettled', () => {
+    const ids = ['a', 'b', 'c'];
+    expect(clearsHabits(ids, new Set(['a']), 'b')).toBe(false);
+  });
+
+  /* A tap on the only habit there is clears it. */
+  it('clears on the only habit', () => {
+    expect(clearsHabits(['solo'], new Set(), 'solo')).toBe(true);
+  });
+
+  /*
+   * Everything already settled and an extra tap on one of them: the section was
+   * clear before the tap, so nothing has just been cleared. The moment is
+   * celebrated, never the state.
+   */
+  it('does not clear when everything was already settled', () => {
+    const ids = ['a', 'b'];
+    expect(clearsHabits(ids, new Set(['a', 'b']), 'a')).toBe(false);
   });
 });
