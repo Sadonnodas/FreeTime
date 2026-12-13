@@ -905,6 +905,19 @@ export async function saveNote(
 ): Promise<void> {
   const existing = await getNote(projectId, section);
   if (existing) {
+    /*
+     * NOTHING TO SAY, NOTHING TO WRITE. `updatedAt` is the sync tiebreaker, so
+     * a write that changes no text still manufactures a fresh "newest" and
+     * lets this device beat a real edit made on another one — the bug that
+     * lost a photo off a quick note, recorded in CLAUDE.md.
+     *
+     * Quick notes were guarded at the call site; this is guarded HERE on
+     * purpose. store.ts is the only place that mutates and the only place
+     * that stamps, so it is the right place to decide whether a stamp is
+     * deserved — and the callers are debounced input handlers, which is one
+     * layer of luck away from calling this with text that never changed.
+     */
+    if (existing.markdown === markdown) return;
     await db.notes.update(existing.id, { markdown, updatedAt: now() });
   } else {
     const n: Note = stamp({ projectId, markdown, tag: section });

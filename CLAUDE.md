@@ -278,6 +278,18 @@ Do not "fix" these without talking to Toon first.
   **Anything that writes on the way OUT of a screen must compare first.** Every
   write in this app bumps `updatedAt` by hard rule, so a no-op write
   manufactures a counterfeit "newest" out of nothing.
+  **The audit afterwards found no second live instance**, which is worth
+  recording so nobody repeats it: `RenameField` already compares
+  (`next !== value`), project notes and blocks save on `oninput`, which only
+  fires when something really changed, and ProposalEditor's blur-save touches
+  proposals that never reach the database. Quick notes was the only screen
+  writing on the way out.
+  **`saveNote` is guarded in the STORE, not at its call sites**, and that is
+  the general answer to this whole class. store.ts is the only place that
+  mutates and the only place that stamps, so it is where "does this deserve a
+  stamp?" belongs; its callers are debounced input handlers, which is exactly
+  one layer of luck away from the bug above. If another setter is ever found
+  taking free text, guard it there too rather than at the screen.
   **Not unit-testable** — it is component logic, like the pinned-notes sort —
   so it was checked in the browser four ways: opened and closed unchanged
   (stamp held), a real text edit (saved, stamp moved), a title added (saved),

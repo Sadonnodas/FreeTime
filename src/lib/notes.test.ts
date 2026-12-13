@@ -313,3 +313,32 @@ describe('putting a project to sleep', () => {
     expect((await db.projects.get(era))!.sleepingTags).toEqual([]);
   });
 });
+
+describe('a note that did not change', () => {
+  /**
+   * `updatedAt` decides which device wins a merge, so a write that changes no
+   * text is not harmless — it is a counterfeit "newest". This is the store-level
+   * half of the quick-notes fix; see CLAUDE.md.
+   */
+  it('is not restamped when the markdown is identical', async () => {
+    const era = await createProject('Coding');
+    await saveNote(era, 'the same words');
+    const first = (await getNote(era))?.updatedAt;
+
+    await saveNote(era, 'the same words');
+
+    expect((await getNote(era))?.updatedAt).toBe(first);
+  });
+
+  it('is still saved when the markdown really changed', async () => {
+    const era = await createProject('Coding');
+    await saveNote(era, 'first');
+    const first = (await getNote(era))?.updatedAt;
+
+    await saveNote(era, 'second');
+
+    const after = await getNote(era);
+    expect(after?.markdown).toBe('second');
+    expect(after?.updatedAt).not.toBe(first);
+  });
+});
