@@ -323,22 +323,34 @@ describe('a note that did not change', () => {
   it('is not restamped when the markdown is identical', async () => {
     const era = await createProject('Coding');
     await saveNote(era, 'the same words');
-    const first = (await getNote(era))?.updatedAt;
+
+    // Pinned to an impossible date, not just read back. Comparing two live
+    // stamps cannot tell "nothing was written" from "written inside the same
+    // millisecond", so that version of this test passed against the very
+    // mutation it was written to catch.
+    const note = await getNote(era);
+    await db.notes.update(note!.id, { updatedAt: '2020-01-01T00:00:00.000Z' });
 
     await saveNote(era, 'the same words');
 
-    expect((await getNote(era))?.updatedAt).toBe(first);
+    expect((await getNote(era))?.updatedAt).toBe('2020-01-01T00:00:00.000Z');
   });
 
   it('is still saved when the markdown really changed', async () => {
     const era = await createProject('Coding');
     await saveNote(era, 'first');
-    const first = (await getNote(era))?.updatedAt;
+
+    // Two writes back to back share a millisecond on a fast runner, so the
+    // stamp is pinned to something unmistakable rather than trusting the clock
+    // to move. Exactly the tie readyFirst hit on CI, and this test shipped
+    // with the same mistake in it.
+    const note = await getNote(era);
+    await db.notes.update(note!.id, { updatedAt: '2020-01-01T00:00:00.000Z' });
 
     await saveNote(era, 'second');
 
     const after = await getNote(era);
     expect(after?.markdown).toBe('second');
-    expect(after?.updatedAt).not.toBe(first);
+    expect(after?.updatedAt).not.toBe('2020-01-01T00:00:00.000Z');
   });
 });

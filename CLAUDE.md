@@ -290,6 +290,19 @@ Do not "fix" these without talking to Toon first.
   stamp?" belongs; its callers are debounced input handlers, which is exactly
   one layer of luck away from the bug above. If another setter is ever found
   taking free text, guard it there too rather than at the screen.
+  **BOTH of its tests first shipped TRUSTING THE CLOCK, and CI caught it** —
+  the deploy failed on `expected '…18:44:38.523Z' not to be '…18:44:38.523Z'`,
+  because two `saveNote` calls back to back share a millisecond on GitHub's
+  runner. That is the `readyFirst` tie again, and this file already said not to
+  do it.
+  The second lesson is the sharper one: the "is not restamped" test compared
+  two LIVE stamps, which cannot tell *nothing was written* from *written inside
+  the same millisecond* — so it passed against the very mutation it exists to
+  catch, and looked correct only because that run happened to straddle a
+  millisecond. **A test about whether a write happened must pin the field to a
+  value the code could never produce** (here an impossible 2020 date) rather
+  than read one back and compare. Found by mutating again after de-flaking,
+  which is the only reason the hole showed up at all.
   **Not unit-testable** — it is component logic, like the pinned-notes sort —
   so it was checked in the browser four ways: opened and closed unchanged
   (stamp held), a real text edit (saved, stamp moved), a title added (saved),
