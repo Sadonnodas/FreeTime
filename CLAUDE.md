@@ -256,6 +256,58 @@ Do not "fix" these without talking to Toon first.
 
 ## Traps, found the hard way
 
+- **A WRITE THAT CHANGES NOTHING IS A LIE ABOUT WHEN, and it loses the other
+  device's edits** (`back`, `finishCompose` in
+  [QuickNotes.svelte](src/lib/components/QuickNotes.svelte)). Reported as a
+  photo added to a note on the phone never arriving on the laptop — *"the note
+  is visible on the laptop, but still has the typo and no image"*.
+  Leaving an opened quick note called `updateQuickNote` and `setQuickNoteTitle`
+  UNCONDITIONALLY, so merely opening a note and closing it again rewrote it.
+  **`updatedAt` is the sync tiebreaker**, so an untouched row wearing a fresh
+  stamp outranks a REAL edit made on another device earlier, wins
+  `mergeRecords`, and is then uploaded over the good copy. Nothing on either
+  screen says so and the sync reports success.
+  **The evidence was two timestamps.** The laptop's row said 17:35:17 and
+  Drive's said 17:27:33 while being byte-identical apart from that field — and
+  Drive's file was written at 17:27:46, thirteen seconds after its own row's
+  stamp, which is exactly the ten-second debounce. That is a phantom bump being
+  pushed, not an edit.
+  **The typing path already guarded this** (`draft !== text` in `onCompose`);
+  the leave path never did, which is this file's most repeated shape — a rule
+  honoured on one code path and missing from its twin.
+  **Anything that writes on the way OUT of a screen must compare first.** Every
+  write in this app bumps `updatedAt` by hard rule, so a no-op write
+  manufactures a counterfeit "newest" out of nothing.
+  **Not unit-testable** — it is component logic, like the pinned-notes sort —
+  so it was checked in the browser four ways: opened and closed unchanged
+  (stamp held), a real text edit (saved, stamp moved), a title added (saved),
+  and a TITLED note opened and closed (stamp held). That last one is the
+  comparison most likely to be wrong, since `editTitle` is `n.title ?? ''`
+  while the stored value has been trimmed.
+
+- **A FAILED READ IS NOT AN EMPTY FILE** ([drive.ts](src/lib/google/drive.ts)
+  `readFile`, `DriveHttpError`, [sync.ts](src/lib/sync.ts)). Found while
+  looking for the bug above, and it is the same class of defect: one value
+  meaning two things.
+  `readFile` answered EVERY failure with null and `readJsonArray` turned that
+  into `[]`. `mergeRecords` reads an empty remote as "Drive has nothing" and
+  answers by uploading this device's copy over it — so a single transient 5xx
+  or rate limit on one GET was enough to push a stale table over a perfectly
+  good file, silently. `syncNotes` had the same shape and worse: its overwrite
+  ran with `remoteText === null`, which is precisely the case that SKIPS
+  parking the "(conflict …)" copy, so a flaky GET could replace prose somebody
+  had typed into Drive by hand — the one thing that function exists to prevent.
+  The old comment called returning `[]` safe. That reasoning holds for a file
+  we corrupted ourselves and not for a read that never landed.
+  `DriveHttpError` now carries the status: **404 and 410 still mean gone** and
+  return null, everything else throws, and the caller skips that file for the
+  pass with its mark left alone so the next sync reads it again. A file that
+  WAS fetched and will not parse still reads as empty, because there the
+  overwrite is the recovery.
+  **Not what caused the photo bug** — Drive answered 200 throughout — so this
+  is a latent one found by looking. Pinned by three tests, each checked by
+  reverting the fix.
+
 - **Putting a route parameter INSIDE a liveQuery throws the subscription away
   when it changes.** The project screen's four queries all read by era; three
   then filtered by `tag` in plain code and one — the buy list — filtered inside

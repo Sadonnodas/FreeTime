@@ -247,7 +247,17 @@ async function syncNotes(
       continue;
     }
 
-    const remoteText = await readFile(token, existing.id);
+    let remoteText: string | null;
+    try {
+      remoteText = await readFile(token, existing.id);
+    } catch (err) {
+      if (err instanceof DriveAuthError) throw err;
+      // We do not know what their file says, so we cannot tell whether it was
+      // edited in Drive by hand. Writing now would overwrite that edit with no
+      // conflict copy parked first — the one thing this function exists to
+      // prevent. The mark is untouched, so the next pass reads it again.
+      continue;
+    }
     if (remoteText === note.markdown) {
       // Identical right now, so this is the moment a mark is earned — which is
       // what makes the pass after an edit the last one to read this file.
@@ -588,24 +598,43 @@ export async function syncNow(): Promise<SyncState> {
             mark.modifiedTime === existing.modifiedTime &&
             mark.fingerprint === print;
 
-          return {
-            table,
-            file,
-            existing,
-            local,
-            settled,
-            remote: existing && !settled ? await readJsonArray<Base>(token, existing.id) : []
-          };
+          /*
+           * A read that FAILED is not an empty file, and the difference is
+           * destructive. mergeRecords reads an empty remote as "Drive has
+           * nothing", makes this device authoritative and uploads its copy
+           * over a file that was perfectly good. So a table whose remote
+           * could not be read is skipped for this pass and both sides are
+           * left exactly as they are.
+           */
+          let remote: Base[] = [];
+          let unread = false;
+          if (existing && !settled) {
+            try {
+              remote = await readJsonArray<Base>(token, existing.id);
+            } catch (err) {
+              if (err instanceof DriveAuthError) throw err;
+              unread = true;
+            }
+          }
+
+          return { table, file, existing, local, settled, remote, unread };
         })
       ),
       list(token, { parentId: notesFolderId }),
       list(token, { parentId: memosFolderId, name: 'memos.json' })
     ]);
 
-    for (const { table, file, existing, local, settled, remote } of fetched) {
+    for (const { table, file, existing, local, settled, remote, unread } of fetched) {
       if (settled && existing) {
         // Neither side has moved since they were last found identical.
         ids[file] = existing.id;
+        continue;
+      }
+
+      if (unread) {
+        // Nothing is written in either direction. The mark is left alone too,
+        // so the next pass finds this file unsettled and reads it again.
+        if (existing) ids[file] = existing.id;
         continue;
       }
 

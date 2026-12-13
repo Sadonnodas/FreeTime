@@ -109,6 +109,10 @@ interface FakeFile {
  *  the only way to see from outside whether they were run together. */
 function fakeDrive() {
   const files = new Map<string, FakeFile>();
+  /** File names whose DOWNLOAD fails, the way a 5xx or a rate limit does.
+   *  Listing and uploading still work, which is the realistic shape: one GET
+   *  goes wrong and the rest of the sync is fine. */
+  const failReads = new Set<string>();
   let next = 0;
   let inFlight = 0;
   let clock = 0;
@@ -169,8 +173,12 @@ function fakeDrive() {
     if (media && method === 'GET') {
       seen.maxConcurrentDownloads = Math.max(seen.maxConcurrentDownloads, inFlight);
       seen.downloads++;
-      seen.downloaded.push(files.get(media[1])?.name ?? '?');
-      return new Response(files.get(media[1])?.content ?? '', { status: 200 });
+      const found = files.get(media[1]);
+      seen.downloaded.push(found?.name ?? '?');
+      if (found && failReads.has(found.name)) {
+        return new Response('upstream is having a moment', { status: 500 });
+      }
+      return new Response(found?.content ?? '', { status: 200 });
     }
 
     // Listing.
@@ -218,7 +226,7 @@ function fakeDrive() {
     throw new Error(`fake Drive got an unexpected ${method} ${url}`);
   };
 
-  return { files, put, edit, handler, seen };
+  return { files, put, edit, handler, seen, failReads };
 }
 
 const todo = (over: Partial<Todo> & { id: string }): Todo => ({
@@ -270,6 +278,52 @@ describe('syncNow against a fake Drive', () => {
 
     const uploaded = [...drive.files.values()].find((f) => f.name === 'todos.json');
     expect(uploaded?.content).toContain('Written on the phone');
+  });
+
+  /**
+   * A FAILED READ IS NOT AN EMPTY FILE, and conflating the two destroys data.
+   *
+   * readFile used to answer every failure with null, which readJsonArray
+   * turned into []. mergeRecords reads an empty remote as "Drive has nothing",
+   * so one transient 5xx on a single GET made this device authoritative and
+   * uploaded its copy over a file that was perfectly good — silently, and with
+   * the sync still reporting success.
+   *
+   * If this test ever fails, that is back.
+   */
+  it('leaves a table alone when Drive\'s copy cannot be read', async () => {
+    const root = drive.put({ name: 'FreeTime', mimeType: FOLDER_MIME, content: '' });
+    const remote = JSON.stringify([todo({ id: 't-remote', title: 'Written on the laptop' })]);
+    drive.put({ name: 'todos.json', parentId: root, content: remote });
+    await db.todos.put(todo({ id: 't-local', title: 'Written on the phone' }));
+
+    drive.failReads.add('todos.json');
+    await syncNow();
+
+    // Theirs is untouched: nothing was uploaded over a file we could not read.
+    const after = [...drive.files.values()].find((f) => f.name === 'todos.json');
+    expect(after?.content).toBe(remote);
+
+    // And ours is untouched too — no half-merge from a remote we never saw.
+    expect((await db.todos.toArray()).map((t) => t.id)).toEqual(['t-local']);
+  });
+
+  it('picks the table up again on the next sync, once the read works', async () => {
+    const root = drive.put({ name: 'FreeTime', mimeType: FOLDER_MIME, content: '' });
+    drive.put({
+      name: 'todos.json',
+      parentId: root,
+      content: JSON.stringify([todo({ id: 't-remote', title: 'Written on the laptop' })])
+    });
+
+    drive.failReads.add('todos.json');
+    await syncNow();
+    expect(await db.todos.count()).toBe(0);
+
+    drive.failReads.delete('todos.json');
+    await syncNow();
+
+    expect((await db.todos.toArray()).map((t) => t.title)).toContain('Written on the laptop');
   });
 
   /**
@@ -387,6 +441,26 @@ describe('syncNow against a fake Drive', () => {
 
       const md = [...drive.files.values()].find((f) => f.name === 'coding.md');
       expect(md?.content).toBe('ours');
+    });
+
+    /**
+     * Same bug, same shape, on prose. A failed read fell through to the
+     * overwrite below it with `remoteText === null`, which skips parking the
+     * conflict copy — so a flaky GET quietly replaced whatever somebody had
+     * typed into Drive. Nothing is written at all now.
+     */
+    it('does not overwrite a .md it could not read', async () => {
+      await seedNote('ours');
+      await syncNow();
+      await syncNow();
+
+      drive.edit('coding.md', 'somebody typed this straight into Drive');
+      drive.failReads.add('coding.md');
+      await syncNow();
+
+      const md = [...drive.files.values()].find((f) => f.name === 'coding.md');
+      expect(md?.content).toBe('somebody typed this straight into Drive');
+      expect([...drive.files.values()].filter((f) => f.name.includes('conflict'))).toHaveLength(0);
     });
 
     it('still sends a note edited here', async () => {

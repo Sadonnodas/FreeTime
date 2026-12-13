@@ -146,10 +146,14 @@
       // from the database rather than the live list, which may not have caught
       // up with a photo picked a moment ago — and getting this wrong deletes
       // the picture.
-      const kept = (await db.quickNotes.get(id))?.image;
-      if (draft.trim() || draftTitle.trim() || kept) {
-        await updateQuickNote(id, draft);
-        await setQuickNoteTitle(id, draftTitle);
+      const stored = await db.quickNotes.get(id);
+      if (draft.trim() || draftTitle.trim() || stored?.image) {
+        // Only what changed, for back()'s reason: a no-op write here would
+        // restamp the note and let this device win a merge it should lose.
+        if (stored && draft !== stored.text) await updateQuickNote(id, draft);
+        if (stored && draftTitle.trim() !== (stored.title ?? '')) {
+          await setQuickNoteTitle(id, draftTitle);
+        }
       } else await softDelete('quickNotes', id);
     }
     composingId = null;
@@ -197,10 +201,26 @@
     if (!id) return;
     // A photo with no words is a note. Same rule as finishCompose, and the
     // same reason for asking the database rather than the live list.
-    const kept = (await db.quickNotes.get(id))?.image;
-    if (editText.trim() || editTitle.trim() || kept) {
-      await updateQuickNote(id, editText);
-      await setQuickNoteTitle(id, editTitle);
+    const stored = await db.quickNotes.get(id);
+    if (editText.trim() || editTitle.trim() || stored?.image) {
+      /*
+       * ONLY WHAT ACTUALLY CHANGED. These two writes used to be unconditional,
+       * so merely opening a note and closing it again restamped it.
+       *
+       * That is not cosmetic, because `updatedAt` is the sync tiebreaker. An
+       * untouched row carrying a fresh timestamp outranks a REAL edit made on
+       * another device before it, wins the merge, and is then uploaded over
+       * the good copy. Found exactly that way: a photo added on the phone
+       * never arrived, because the laptop had opened the same note twice and
+       * its unchanged, image-less row was the newer of the two.
+       *
+       * The typing path already guarded this (`draft !== text` in onCompose);
+       * this one never did. A write that changes nothing must not happen.
+       */
+      if (stored && editText !== stored.text) await updateQuickNote(id, editText);
+      if (stored && editTitle.trim() !== (stored.title ?? '')) {
+        await setQuickNoteTitle(id, editTitle);
+      }
     } else await softDelete('quickNotes', id);
   }
 
