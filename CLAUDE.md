@@ -2627,6 +2627,42 @@ device; there is nothing to build. Memos are the exception, below.
   The control says "Pin" or "Pinned" in words beside the glyph, because a
   picture meaning "pinned" and a picture meaning "pin this" are the same
   picture.
+  **And it is on the LIST ROW too, which is where it was looked for.** It
+  shipped inside the opened note alone and came back two months later as
+  *"maybe we can add a pin symbol on the list view to not have to open the
+  note?"* — the capability existed, worked, and fitted on a phone; what it did
+  not do was sit where the question is asked, which is while reading down the
+  list.
+  **A SIBLING of the row's button, never inside it** — the row is itself a big
+  button, and a button inside a button is invalid markup with the inner one
+  silently dead. So `card-flat` moved off the button and onto the `<li>`, which
+  is the shape BuyList's ↗ already uses.
+  **One pin per row, not two.** The row used to print a 📌 before the title to
+  say it was pinned; the control carries that now, or the same fact would be on
+  the row twice. It sits at the TRAILING edge at a fixed x, so the pins form a
+  column that can be read straight down — the Today picker's finding about dots
+  at varying x positions, which applies to a column on either side.
+  **The state is a tinted ground, not just opacity**, because an emoji ignores
+  `color`: pinned gets `bg-accent/15` as an inset chip, unpinned is the same
+  glyph at 50%. It went in at 40% and was raised after looking at it in dark
+  mode — *subtle has a floor*, and this app has gone under it three times. The
+  ground is what carries the state, so the opacity does not have to work hard.
+  **Hidden entirely while SELECTING**, where the row's whole job at that moment
+  is being picked for deletion and a second target on it is one too many.
+  Said in words only in the aria-label ("Pin <name>" / "Unpin <name>"), since
+  the row has no space for them and the glyph alone cannot say which it means.
+  **Known and left: pinning bumps `updatedAt`, so the row's time changes.** It
+  has to — every write must bump it or sync cannot order the record — but the
+  row reads that time as "when I last wrote in this note", so pinning makes a
+  note look freshly edited. Invisible while the pin was buried in the note and
+  obvious now that it is one tap from the list. The fix, if it ever grates,
+  is a separate "content touched" timestamp, which is a new field for a
+  cosmetic complaint; it has not been asked for.
+  **Still no test**, and the reason is worth saying rather than hiding: the
+  sort is an inline comparator in the component's liveQuery, so reaching it
+  from a test means lifting it into `lib/` first. That is the right refactor
+  and nobody has asked for it — but a sort that silently stops putting pinned
+  notes first is exactly the failure this file keeps recording.
 
 - **A note can hold LINES YOU TICK OFF, and they are text** (`☐ List`,
   `RichNote.checkList`, `- [ ] milk` in the stored Markdown). Offered with the

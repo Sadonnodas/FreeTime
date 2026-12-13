@@ -625,9 +625,9 @@
         <ul class="mt-3 space-y-1">
           {#each shown as n (n.id)}
             {@const on = picked.includes(n.id)}
-            <li>
+            <li class="card-flat flex items-stretch">
               <button
-                class="card-flat press flex w-full items-center gap-3 px-4 py-3 text-left"
+                class="press flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 text-left"
                 onclick={() => (selecting ? togglePick(n.id) : open(n))}
                 aria-pressed={selecting ? on : undefined}
               >
@@ -645,15 +645,41 @@
                        seen. Escaped first, and never a link — see
                        renderMarks. -->
                   <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-                  <span class="block truncate font-medium">
-                    {#if n.pinnedAt}<span aria-label="Pinned">📌</span>{' '}{/if}<!--
-                    -->{@html renderMarks(rowTitle(n))}</span>
+                  <span class="block truncate font-medium">{@html renderMarks(rowTitle(n))}</span>
                   <span class="footnote block truncate">
                     {when(n.updatedAt)}{#if rowRest(n)}{' · '}<!--
                       -->{@html renderMarks(rowRest(n))}{/if}
                   </span>
                 </span>
               </button>
+
+              {#if !selecting}
+                <!-- Pinning without opening the note — *"maybe we can add a pin
+                     symbol on the list view to not have to open the note?"* A
+                     SIBLING of the row's button, never inside it: a button
+                     inside a button is invalid and the inner one silently stops
+                     working. Hidden while selecting, because the row is being
+                     picked for deletion then and a second target on it is one
+                     target too many.
+
+                     The pin carries the state as well as the action, so the
+                     row no longer prints a 📌 of its own — that would be the
+                     same fact twice. Opacity does the work because an emoji
+                     ignores `color`, and the tinted ground is there so the
+                     state does not rest on opacity alone. The aria-label says
+                     which of the two it is, since a glyph meaning "pinned" and
+                     one meaning "pin this" are the same glyph. -->
+                <button
+                  type="button"
+                  class="press tap-h my-1 mr-1 flex w-11 shrink-0 items-center justify-center rounded-xl text-[15px]
+                         {n.pinnedAt ? 'bg-accent/15' : 'opacity-50'}"
+                  aria-pressed={!!n.pinnedAt}
+                  aria-label="{n.pinnedAt ? 'Unpin' : 'Pin'} {rowTitle(n) || 'this note'}"
+                  onclick={() => setQuickNotePinned(n.id, !n.pinnedAt)}
+                >
+                  📌
+                </button>
+              {/if}
             </li>
           {/each}
         </ul>
