@@ -938,8 +938,12 @@ export async function moveNoteSection(
 
 // ------------------------------------------------------------ quick notes
 
-export async function createQuickNote(text = '', title?: string): Promise<string> {
-  const n = stamp({ text, title: title?.trim() || undefined });
+export async function createQuickNote(
+  text = '',
+  title?: string,
+  image?: string
+): Promise<string> {
+  const n = stamp({ text, title: title?.trim() || undefined, image });
   await db.quickNotes.add(n);
   return n.id;
 }
@@ -951,6 +955,14 @@ export async function updateQuickNote(id: string, text: string): Promise<void> {
 /** Pin a note to the top of the list, or let it go back to its place. */
 export async function setQuickNotePinned(id: string, pinned: boolean): Promise<void> {
   await db.quickNotes.update(id, { pinnedAt: pinned ? now() : undefined, updatedAt: now() });
+}
+
+/** The note's one photo. Undefined removes it, leaning on the same Dexie
+ *  behaviour as the title below — which matters more here, because a property
+ *  merely blanked would keep the picture's bytes in the row and in every sync
+ *  of `quick-notes.json` forever. */
+export async function setQuickNoteImage(id: string, image?: string): Promise<void> {
+  await db.quickNotes.update(id, { image, updatedAt: now() });
 }
 
 /** The note's own name. Empty removes it — Dexie's update deletes a property
@@ -972,6 +984,35 @@ export function quickNoteName(note: { title?: string; text: string }): string {
  * not overwrite a page of notes. The quick note is then removed, because it
  * has moved rather than been copied; two copies of a number drift apart.
  */
+/**
+ * The photo's home when a quick note moves on: a photo block on wherever the
+ * note's words went.
+ *
+ * Both ways out of this screen carry the TEXT and then tombstone the note, so
+ * a photo left behind would not be deleted — it would be invisible, which this
+ * file records as the worse of the two about six times over. A project inside
+ * an era has no cover of its own (only `tagColors` and friends are keyed by
+ * name), so a photo block is the one real destination, and it is the same
+ * thing a schematic photographed for a build already becomes.
+ *
+ * Written through `db.widgets` directly rather than through widgets.ts
+ * `addWidget`, which is its twin and the place to look if the shape of a block
+ * ever changes: widgets.ts imports uid/now from here, so importing it back
+ * would close a cycle for the sake of six lines. 'wide' matches what addWidget
+ * gives an image block; the order puts it after whatever is already there.
+ */
+async function imageBlockOn(
+  projectId: string,
+  tag: string | undefined,
+  image: string,
+  title?: string
+): Promise<void> {
+  const existing = (await db.widgets.where('projectId').equals(projectId).toArray()).filter(alive);
+  await db.widgets.add(
+    stamp({ projectId, tag, kind: 'image' as const, size: 'wide' as const, order: existing.length, image, title })
+  );
+}
+
 export async function quickNoteToProjectNote(
   noteId: string,
   eraId: string,
@@ -987,6 +1028,7 @@ export async function quickNoteToProjectNote(
   // one long note.
   const titled = note.title?.trim() ? `## ${note.title.trim()}\n\n${text}` : text;
   await saveNote(eraId, existing.trim() ? `${existing.trimEnd()}\n\n${titled}` : titled, section);
+  if (note.image) await imageBlockOn(eraId, section, note.image, note.title?.trim() || undefined);
   await softDelete('quickNotes', noteId);
   return true;
 }
@@ -1011,6 +1053,7 @@ export async function quickNoteToProject(
   const text = note.text.trim();
   // A note that is only the name has nothing more to keep.
   if (text && text !== trimmed) await saveNote(eraId, text, trimmed);
+  if (note.image) await imageBlockOn(eraId, trimmed, note.image, note.title?.trim() || undefined);
   await softDelete('quickNotes', noteId);
   return 'started';
 }

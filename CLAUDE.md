@@ -2664,6 +2664,73 @@ device; there is nothing to build. Memos are the exception, below.
   and nobody has asked for it — but a sort that silently stops putting pinned
   notes first is exactly the failure this file keeps recording.
 
+- **A quick note can carry ONE PHOTO** (`QuickNote.image`, `setQuickNoteImage`,
+  `PhotoPicker compact`, [quickNotes.test.ts](src/lib/quickNotes.test.ts)).
+  Asked for as *"maybe a way to add media to a note? Like a photo"*.
+  **A FIELD, never something embedded in the text, and that is the whole
+  shape of it.** The text is plain Markdown that round-trips through a
+  contenteditable, where the rule is absolute — opening a note must never
+  change it. A data URL inside the prose would be tens of thousands of
+  characters for the editor to carry in and write back untouched, and the
+  first trip it did not survive would take the photo and whatever line it sat
+  on. As a field the editor cannot touch it at all.
+  **THUMB_EDGE, and the cap is the load-bearing part**, for `Todo.image`'s
+  exact reason: these ride inside `quick-notes.json`, which the generic sync
+  re-uploads WHOLE whenever any note changes, so a full-size phone photo would
+  put megabytes on the wire every time a measurement is typed. Measured
+  through the real picker: a 1600×1200 source stored as 480×360, 9 KB. If
+  these ever run to hundreds the fix is a file of their own, NOT a bigger cap.
+  **One photo, not several**, matching to-dos and buy items. An array is a
+  different shape — a gallery to lay out, a thumb that has to choose which one
+  to show, and a file with no ceiling.
+  **A NOTE NOW EXISTS FROM ITS FIRST PHOTO**, which is the "exists from its
+  first letter" rule read the other way round and is right: a picture of the
+  thing you just measured is a note whether or not the number ever gets typed.
+  `ensureNote` already did the work, so there is no special case — but
+  "empty", which decides whether leaving the screen deletes the note, had to
+  become all THREE of title, text and photo, and it asks the DATABASE rather
+  than the live list, because getting it wrong deletes the picture.
+  And a photo-only note is called **"Photo"**, never "Empty note" — the app
+  telling you the thing you just kept is nothing. `nameFor` is one definition
+  for the row, the viewer's header and the share preview, after the first pass
+  answered it twice and a note read "Photo" on its row and "EMPTY NOTE" over
+  the picture one tap later.
+  **The control is on the TOOLBAR, because that snippet draws both the writing
+  box and the opened note** — one control, both places, and they cannot drift.
+  An "Add a photo" bar across the capture card would be the furniture this
+  screen folded its filters away to avoid, hence `PhotoPicker compact`: same
+  component, same resize, same cap, same error message, one 📷 instead of a
+  bar. The row reads thumb → change → remove; it shipped with the ✕ between
+  the camera and the picture it removes, which is a sentence in the wrong
+  order.
+  Shown as a leading thumb on the list row (a SIBLING of the row's button,
+  like the pin and for the same reason), and at **240px inside the note** with
+  the full picture one tap away — the uncapped-photo trap, which swallowed a
+  screen once already. `object-contain`, since this is as likely to be a label
+  or a serial number as a view.
+  **BOTH WAYS A NOTE MOVES ON CARRY IT, as a photo block.** This is the part
+  that would have failed silently: `quickNoteToProjectNote` and
+  `quickNoteToProject` take the words and then tombstone the note, so a photo
+  left behind would not be deleted, it would be invisible — the most repeated
+  failure in this file. A project inside an era has no cover of its own (only
+  `tagColors` and friends are keyed by name), so a photo block is the one real
+  destination, and it is what a photographed schematic already becomes. Said
+  on screen BEFORE the tap, not discovered after. Written through `db.widgets`
+  rather than widgets.ts `addWidget` — its twin, and the place to look if a
+  block's shape changes — because widgets.ts imports uid/now from store.ts and
+  importing it back would close a cycle for six lines. Pinned by tests that
+  were checked by mutation: disable the carry and two of them go red.
+  **Sharing says the photo stays**, since what leaves is Markdown and a photo
+  cannot be in it. Nothing is lost — sharing is a copy — but noticing in the
+  message is the wrong place to notice.
+  **Known and left: a photo-only note cannot move on.** Both buttons need
+  words (`!editText.trim()` disables them, and `quickNoteToProjectNote`
+  refuses a text-less note), so a picture with no caption stays in Quick notes
+  until a word is typed. Nothing is lost and nothing is silent, but "put this
+  photo in Bedroom" is a real sentence and this cannot say it yet; it needs
+  its own wording rather than a loosened guard, since "Add to notes of…" that
+  adds nothing to the notes is worse than the limit.
+
 - **A note can hold LINES YOU TICK OFF, and they are text** (`☐ List`,
   `RichNote.checkList`, `- [ ] milk` in the stored Markdown). Offered with the
   danger named, because it is real: a second place where things get ticked,

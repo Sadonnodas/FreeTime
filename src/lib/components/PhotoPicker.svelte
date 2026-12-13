@@ -18,11 +18,21 @@
   let {
     image,
     onpick,
-    onremove
+    onremove,
+    compact = false
   }: {
     image?: string;
     onpick: (dataUrl: string) => void;
     onremove: () => void;
+    /**
+     * A single 📷 instead of the full-width bar, for a toolbar rather than
+     * a row editor — the quick-notes writing box, where an "Add a photo" bar
+     * across the card would be furniture on the app's fastest capture
+     * surface. Same resize, same cap, same failure message: a second photo
+     * control with its own copy of that would be the drift this project keeps
+     * recording.
+     */
+    compact?: boolean;
   } = $props();
 
   let error = $state('');
@@ -43,21 +53,43 @@
   }
 </script>
 
-<div class="flex items-center gap-2">
-  <label class="press tap flex flex-1 items-center justify-center rounded-xl bg-surface-2 text-sm">
-    <input type="file" accept="image/*" class="hidden" onchange={choose} />
-    <span class="text-accent">{image ? 'Change photo' : 'Add a photo'}</span>
-  </label>
-  {#if image}
-    <button
-      type="button"
-      class="press tap-h rounded-lg px-3 text-sm text-ink-400"
-      onclick={onremove}
+{#if compact}
+  <div class="flex items-center gap-1">
+    <label
+      class="press tap-h flex w-9 cursor-pointer items-center justify-center rounded-lg text-sm"
+      title={image ? 'Change photo' : 'Add a photo'}
     >
-      Remove photo
-    </button>
-  {/if}
-</div>
+      <input type="file" accept="image/*" class="hidden" onchange={choose} />
+      <span aria-hidden="true">📷</span>
+      <span class="sr-only">{image ? 'Change photo' : 'Add a photo'}</span>
+    </label>
+    {#if image}
+      <button
+        type="button"
+        class="press tap-h rounded-lg px-1.5 text-sm text-ink-400"
+        onclick={onremove}
+        aria-label="Remove photo"
+        title="Remove photo">✕</button
+      >
+    {/if}
+  </div>
+{:else}
+  <div class="flex items-center gap-2">
+    <label class="press tap flex flex-1 items-center justify-center rounded-xl bg-surface-2 text-sm">
+      <input type="file" accept="image/*" class="hidden" onchange={choose} />
+      <span class="text-accent">{image ? 'Change photo' : 'Add a photo'}</span>
+    </label>
+    {#if image}
+      <button
+        type="button"
+        class="press tap-h rounded-lg px-3 text-sm text-ink-400"
+        onclick={onremove}
+      >
+        Remove photo
+      </button>
+    {/if}
+  </div>
+{/if}
 {#if error}
   <p class="footnote text-accent-2">{error}</p>
 {/if}

@@ -473,6 +473,31 @@ export interface QuickNote extends Base {
    * right until one note is the one you keep coming back to.
    */
   pinnedAt?: string;
+  /**
+   * One photo, as a resized data URL — *"maybe a way to add media to a note?
+   * Like a photo"*.
+   *
+   * A FIELD, not something embedded in the text, and that is the whole shape
+   * of it. The text is plain Markdown that round-trips through a
+   * contenteditable (richText.ts), and the rule there is absolute: opening a
+   * note must never change it. A data URL living inside the prose would be
+   * tens of thousands of characters for the editor to carry in and write back
+   * untouched, and the first time it did not survive that trip the photo would
+   * be gone along with whatever line it sat on. As a field it cannot be
+   * touched by the editor at all.
+   *
+   * Capped at THUMB_EDGE like a to-do's and a buy item's, and **the cap is the
+   * load-bearing part**: these ride inside `quick-notes.json`, which the
+   * generic sync re-uploads WHOLE whenever any note changes, so a phone photo
+   * left at full size would put megabytes on the wire every time a
+   * measurement is typed. If these ever grow into the hundreds the fix is to
+   * move photos into a file of their own, NOT to raise the cap.
+   *
+   * ONE, not several, matching `Todo.image` and `BuyItem.image`. An array is a
+   * different shape — a gallery to lay out, a thumb that has to choose which
+   * one to show, and a file that grows without a ceiling.
+   */
+  image?: string;
 }
 
 /**

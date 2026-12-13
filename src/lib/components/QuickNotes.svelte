@@ -2,7 +2,8 @@
   import { liveQuery } from 'dexie';
   import { db } from '$lib/db';
   import {
-    createQuickNote, updateQuickNote, setQuickNoteTitle, setQuickNotePinned, softDelete,
+    createQuickNote, updateQuickNote, setQuickNoteTitle, setQuickNotePinned, setQuickNoteImage,
+    softDelete,
     quickNoteToProjectNote,
     quickNoteToProject
   } from '$lib/store';
@@ -17,6 +18,9 @@
   import RichNote from './RichNote.svelte';
   import { type Mark } from '$lib/richText';
   import ShareText from './ShareText.svelte';
+  import PhotoPicker from './PhotoPicker.svelte';
+  import PhotoThumb from './PhotoThumb.svelte';
+  import PhotoViewer from './PhotoViewer.svelte';
 
   /**
    * Quick notes — the phone's Notes app, inside this one.
@@ -89,6 +93,23 @@
     return id;
   }
 
+  /**
+   * The photo on the note being written at the top.
+   *
+   * `ensureNote` is what makes this work with no special case: a note already
+   * exists from the first letter, and now it exists from the first PHOTO too
+   * — which is the same rule read the other way round, and right, because a
+   * picture of the thing you just measured is a note whether or not you get
+   * round to typing the number.
+   *
+   * Read off the live list rather than held in a variable of its own, so the
+   * thumb cannot disagree with the row underneath it.
+   */
+  const composeImage = $derived(notes.find((n) => n.id === composingId)?.image);
+  async function onComposeImage(image?: string) {
+    await setQuickNoteImage(await ensureNote(), image);
+  }
+
   let titleTimer: ReturnType<typeof setTimeout> | undefined;
   function onComposeTitle(title: string) {
     draftTitle = title;
@@ -120,9 +141,13 @@
     clearTimeout(titleTimer);
     const id = composingId ?? (pending ? await pending : null);
     if (id) {
-      // Empty now means both fields: a note called something, with nothing in
-      // it yet, is a note somebody started on purpose.
-      if (draft.trim() || draftTitle.trim()) {
+      // Empty now means all THREE: a note called something, or carrying a
+      // photo and no words yet, is a note somebody started on purpose. Read
+      // from the database rather than the live list, which may not have caught
+      // up with a photo picked a moment ago — and getting this wrong deletes
+      // the picture.
+      const kept = (await db.quickNotes.get(id))?.image;
+      if (draft.trim() || draftTitle.trim() || kept) {
         await updateQuickNote(id, draft);
         await setQuickNoteTitle(id, draftTitle);
       } else await softDelete('quickNotes', id);
@@ -160,13 +185,20 @@
     const id = editingId;
     editTimer = setTimeout(() => id && void updateQuickNote(id, text), 300);
   }
+  async function onEditImage(image?: string) {
+    if (editingId) await setQuickNoteImage(editingId, image);
+  }
+
   async function back() {
     clearTimeout(editTimer);
     clearTimeout(editTitleTimer);
     const id = editingId;
     editingId = null;
     if (!id) return;
-    if (editText.trim() || editTitle.trim()) {
+    // A photo with no words is a note. Same rule as finishCompose, and the
+    // same reason for asking the database rather than the live list.
+    const kept = (await db.quickNotes.get(id))?.image;
+    if (editText.trim() || editTitle.trim() || kept) {
       await updateQuickNote(id, editText);
       await setQuickNoteTitle(id, editTitle);
     } else await softDelete('quickNotes', id);
@@ -184,6 +216,7 @@
    * this screen uses. The preview shows precisely what lands.
    */
   let sharing = $state(false);
+  let viewingPhoto = $state(false);
   const shareText = $derived(
     [editTitle.trim(), editText.trim()].filter(Boolean).join('\n\n')
   );
@@ -312,7 +345,21 @@
   const rest = (t: string) => lines(t).slice(1).join(' · ');
   /** A titled note leads with its name and keeps ALL of its text underneath;
    *  an untitled one is listed by its first line, as it always was. */
-  const rowTitle = (n: QuickNote) => (n.title?.trim() ? n.title.trim() : firstLine(n.text));
+  /**
+   * What a note is called on screen: its name, else its first line.
+   *
+   * ONE definition, because it is asked for in three places now — the list
+   * row, the photo viewer's header and the share preview — and the first
+   * version of the photo work answered it twice, so a photo-only note was
+   * "Photo" on its row and "EMPTY NOTE" over the picture a tap later.
+   *
+   * A note that is a PHOTO and nothing else is not empty, and calling it that
+   * is the app saying the thing you just kept is nothing. Only when there are
+   * no words at all: one typed line names the note exactly as it always has.
+   */
+  const nameFor = (title: string | undefined, text: string, image?: string) =>
+    title?.trim() || lines(text)[0] || (image ? 'Photo' : 'Empty note');
+  const rowTitle = (n: QuickNote) => nameFor(n.title, n.text, n.image);
   const rowRest = (n: QuickNote) =>
     n.title?.trim() ? lines(n.text).join(' · ') : rest(n.text);
   function when(iso: string): string {
@@ -380,6 +427,33 @@
       onclick={() => editor(which)?.checkList()}
       aria-label="Checklist">☐ List</button
     >
+    <!-- The photo, on the toolbar rather than in a bar of its own — *"maybe a
+         way to add media to a note? Like a photo"*. It is here because this
+         snippet draws BOTH the writing box and the opened note, so one control
+         serves both and the two cannot drift into offering different things;
+         the alternative was an "Add a photo" bar across the capture card,
+         which is the furniture this screen's own filters were folded away to
+         avoid.
+
+         Compact, so it costs one glyph on a row that already wraps. No
+         `onpointerdown` guard like its neighbours: those keep the caret where
+         it was because they act ON the text, and this one opens the system
+         file picker, which takes the keyboard away regardless. -->
+    <!-- The thumb LEADS the two controls, so the row reads picture → change
+         → remove. It first shipped the other way round and put the ✕ between
+         the camera and the picture it removes, which is a sentence in the
+         wrong order. Only while composing: the opened note shows the photo
+         itself a few lines down, and a thumb of it as well would be the same
+         picture twice on one screen. -->
+    {#if which === 'compose' && composeImage}
+      <PhotoThumb image={composeImage} label="this note" />
+    {/if}
+    <PhotoPicker
+      compact
+      image={which === 'compose' ? composeImage : editing?.image}
+      onpick={(url) => (which === 'compose' ? onComposeImage(url) : onEditImage(url))}
+      onremove={() => (which === 'compose' ? onComposeImage(undefined) : onEditImage(undefined))}
+    />
   </div>
 {/snippet}
 
@@ -461,6 +535,33 @@
       class="min-h-0 w-full flex-1 overflow-y-auto px-5 py-3 text-[17px] text-ink-50"
     />
 
+    {#if editing.image}
+      <!-- CAPPED, and that is the lesson rather than the styling: a portrait
+           photo off a phone with no height cap renders about 1300px tall and
+           pushes every control below it off the screen — reported once already
+           as a picture that "sits there" and could not be removed. 240px with
+           the whole thing one tap away. `object-contain`, never cover: this is
+           as likely to be a label or a serial number as a view, and cropping
+           removes the part being looked at. -->
+      <div class="shrink-0 px-5 pb-2">
+        <button
+          type="button"
+          class="press block w-full overflow-hidden rounded-xl bg-surface-1"
+          onclick={() => (viewingPhoto = true)}
+          aria-label="View the photo full size"
+        >
+          <img src={editing.image} alt="" class="max-h-60 w-full object-contain" />
+        </button>
+      </div>
+      {#if viewingPhoto}
+        <PhotoViewer
+          image={editing.image}
+          title={nameFor(editTitle, editText, editing.image)}
+          onclose={() => (viewingPhoto = false)}
+        />
+      {/if}
+    {/if}
+
     <!-- Where a note can go once it turns out to belong somewhere. -->
     <div class="border-t border-line-1 px-4 pt-3 pb-3">
       {#if totalOf(editText)}
@@ -475,7 +576,14 @@
           Same component as both exports, so a note cannot copy or fail
           differently from a project.
         -->
-        <ShareText text={shareText} title={editTitle.trim() || firstLine(editText)} />
+        <ShareText text={shareText} title={nameFor(editTitle, editText, editing.image)} />
+        {#if editing.image}
+          <!-- What leaves is text, so the photo cannot. Said here rather than
+               left to be noticed in the message, which is where it would be
+               noticed. Nothing is lost — sharing is a copy, and the note keeps
+               its picture. -->
+          <p class="footnote mt-2">The photo stays here; only the words are shared.</p>
+        {/if}
         <button
           class="press tap-h mt-2 w-full rounded-xl px-3 text-sm text-ink-400"
           onclick={() => (sharing = false)}
@@ -538,6 +646,15 @@
             <p class="footnote">The whole note becomes the new project's notes.</p>
           {:else}
             <p class="footnote">Added at the end of what is already there, and removed from here.</p>
+          {/if}
+          {#if editing.image}
+            <!-- Said BEFORE the tap, not discovered afterwards. Both of these
+                 carry the words and then tombstone the note, so the photo has
+                 to go somewhere or it is not deleted, it is invisible — the
+                 failure this project has recorded more often than any other.
+                 A photo block is the one real home: a project inside an era
+                 has no cover of its own. -->
+            <p class="footnote">The photo goes too, as a photo block there.</p>
           {/if}
           {#if refusal}<p class="text-sm text-accent">{refusal}</p>{/if}
           <div class="flex items-center justify-end gap-2">
@@ -625,9 +742,23 @@
         <ul class="mt-3 space-y-1">
           {#each shown as n (n.id)}
             {@const on = picked.includes(n.id)}
+            {@const thumb = n.image && !selecting}
             <li class="card-flat flex items-stretch">
+              {#if thumb && n.image}
+                <!-- Leading, like a to-buy's, because a column of pictures is
+                     what makes a photo worth putting on the row at all. A
+                     SIBLING of the row's button — PhotoThumb is itself a
+                     button, and one inside another is invalid with the inner
+                     one silently dead. Gone while selecting, where a tap must
+                     pick the row rather than open a viewer. -->
+                <span class="flex items-center pl-3">
+                  <PhotoThumb image={n.image} label={rowTitle(n) || 'this note'} />
+                </span>
+              {/if}
               <button
-                class="press flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 text-left"
+                class="press flex min-w-0 flex-1 items-center gap-3 py-3 {thumb
+                  ? 'pl-3'
+                  : 'pl-4'} text-left"
                 onclick={() => (selecting ? togglePick(n.id) : open(n))}
                 aria-pressed={selecting ? on : undefined}
               >
