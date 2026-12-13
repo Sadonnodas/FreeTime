@@ -51,6 +51,16 @@ export default defineConfig({
        * and throw away whatever was in the capture box. See lib/pwa.ts, which
        * installs waiting builds only while the app is in the background or
        * being brought back to the foreground.
+       *
+       * 'prompt' DOES NOT MEAN onNeedRefresh FIRES. The plugin calls that back
+       * when it finds a worker sitting in `waiting`, and `skipWaiting` below
+       * means one never sits there — so the callback is effectively dead and
+       * anything that gated on it was gated on `false`. What 'prompt' still
+       * buys, and the only reason it is here, is that the plugin does not
+       * reload the page itself: pwa.ts drives the handover and picks the
+       * moment. If skipWaiting is ever removed, the waiting path in apply()
+       * takes over on its own, because it asks the registration rather than
+       * trusting that callback.
        */
       registerType: 'prompt',
       // Must match kit.paths.base in svelte.config.js. Everything a manifest
@@ -168,6 +178,11 @@ export default defineConfig({
          * the worker serves new assets, and the old code-split chunks are gone
          * from Pages after a deploy — so a navigation could 404. pwa.ts closes
          * that window by reloading on controllerchange, at a safe moment.
+         *
+         * AND THE RELOAD MUST WAIT FOR THAT HANDOVER, never merely follow a
+         * request to update. Reloading while this worker is still in charge is
+         * answered out of ITS precache, which is the build being left behind;
+         * see apply() in lib/pwa.ts, where that cost a blank screen.
          */
         skipWaiting: true,
         clientsClaim: true

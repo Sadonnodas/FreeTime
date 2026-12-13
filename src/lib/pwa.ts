@@ -68,8 +68,26 @@ function setStatus(next: UpdateStatus) {
 
 let registration: ServiceWorkerRegistration | undefined;
 let applyUpdate: ((reload?: boolean) => Promise<void>) | undefined;
-/** Set when the service worker itself reports a build waiting to take over. */
-let workerWaiting = false;
+
+/**
+ * Set while a handover is in flight, so the controllerchange that the handover
+ * itself causes cannot re-enter apply() and start a second one.
+ */
+let applying = false;
+
+/**
+ * The worker that was in charge when this page loaded.
+ *
+ * `apply()` cannot ask "did a handover just happen?" alone, because the
+ * handover may have happened minutes earlier: the worker activates and claims
+ * the page as soon as it installs, which can be long before anyone presses
+ * Update. The page is then running one build's JavaScript against another
+ * build's precache — the state that renders nothing if a chunk is asked for —
+ * and the cure is simply to reload. Comparing against the worker from page load
+ * is what tells those two apart; comparing against the worker from the start of
+ * apply() reports "nothing happened" and leaves the page stranded.
+ */
+let controllerAtLoad: ServiceWorker | null = null;
 
 /**
  * Re-read the registration instead of trusting the handle from startup.
@@ -172,70 +190,178 @@ let hadControllerAtStart = false;
 
 const atLaunch = () => Date.now() - startedAt < LAUNCH_GRACE_MS;
 
-/** Installs the waiting build and reloads. Only called when nothing is at stake. */
-async function apply(): Promise<void> {
-  if (status !== 'ready') return;
-  setStatus('updating');
-
-  // Written before the reload, read after it. Everything below this line
-  // replaces the page.
+/** Written immediately before the page is replaced, so "Updated" is only ever
+ *  claimed about a reload that is actually about to happen. */
+function markUpdated(): void {
   try {
     localStorage.setItem(UPDATED_KEY, String(Date.now()));
   } catch {
     /* blocked site data: the update still happens, it just goes unannounced */
   }
+}
 
-  if (workerWaiting && applyUpdate) {
-    // The good path: the new build is already downloaded and sitting in the
-    // worker, so this is a swap rather than a fetch.
-    await applyUpdate(true);
-    return;
-  }
+/**
+ * Resolves once a DIFFERENT worker is in charge of this page than the one that
+ * was in charge when we started.
+ *
+ * That moment is the only one at which a reload is guaranteed to be answered out
+ * of the NEW build's precache, and to be answered out of a complete one: a
+ * worker cannot activate until its install step has cached every file in its
+ * manifest, so by the time it controls the page there are no half-written
+ * entries to land on.
+ */
+function tookControl(before: ServiceWorker | null, timeoutMs = 15_000): Promise<boolean> {
+  const sw = navigator.serviceWorker;
+  if (!sw || !before) return Promise.resolve(false);
+  if (sw.controller !== before) return Promise.resolve(true);
 
-  /*
-   * The server has something newer and the worker has not noticed yet. ASK IT
-   * TO LOOK, because a reload can no longer fetch anything.
-   *
-   * This is the other half of the worker finally existing. A reload is served
-   * by the controlling worker out of the precache, so it hands back the very
-   * build we are trying to leave — and `justTriedUpdating` would then stop the
-   * second attempt and leave the banner up with no way through it. The worker
-   * is the only thing that can replace the precache, so the fix is to make it
-   * check now and then hand over properly.
-   */
-  const r = await liveRegistration();
-  if (r) {
-    try {
-      await r.update();
-      await settle(r);
-    } catch {
-      /* fall through to the reload, which is all that is left to try */
-    }
-    if (workerWaiting && applyUpdate) {
-      await applyUpdate(true);
+  return new Promise<boolean>((resolve) => {
+    const done = (took: boolean) => {
+      sw.removeEventListener('controllerchange', onChange);
+      clearTimeout(timer);
+      resolve(took);
+    };
+    const onChange = () => done(true);
+    sw.addEventListener('controllerchange', onChange);
+    // A worker that never hands over must not leave the app sitting on
+    // "updating" for good. Re-read rather than assume: the event can arrive
+    // between the check above and the listener being attached.
+    const timer = setTimeout(() => done(sw.controller !== before), timeoutMs);
+  });
+}
+
+/**
+ * Installs the new build and reloads. Only called when nothing is at stake.
+ *
+ * THE RELOAD IS ANSWERED BY THE SERVICE WORKER, and that is what this function
+ * got wrong for as long as there has been a worker to answer it. Both
+ * `location.reload()` and `fetch(base + '/')` go through the controlling worker
+ * and come back out of its precache — so while that worker is still the old
+ * build, a reload hands back the very build it is trying to leave. It then
+ * wrote "just updated" about it, so the next launch announced an update that
+ * had not happened, and `justTriedUpdating` blocked the retry that might have
+ * worked.
+ *
+ * Measured against a real build with a newer one on the server: the page
+ * reloaded (`navigation.type === 'reload'`) and came back running the same
+ * entry chunk, twice.
+ *
+ * THE FILE ALREADY KNEW THIS ABOUT THE OTHER HALF. `servedEntryScript` carries
+ * a paragraph explaining that `cache: 'no-store'` skips the HTTP cache and
+ * still goes through the worker, and that a query parameter is what escapes it.
+ * That correction never reached its twin down here — this repo's most repeated
+ * shape, a rule honoured on one code path and missing from the one beside it.
+ *
+ * So the worker is asked to hand over FIRST, and the reload happens only once a
+ * new worker is genuinely in charge. A reload before that point is what can
+ * land on a half-replaced build, and this app's HTML is an empty document that
+ * renders everything from JavaScript — so a shell whose chunks resolve to
+ * nothing shows nothing at all. In an installed app window there is no browser
+ * error page either: just a blank screen that stays blank.
+ */
+async function apply(): Promise<void> {
+  if (status !== 'ready' || applying) return;
+  applying = true;
+  setStatus('updating');
+
+  try {
+    const sw = navigator.serviceWorker;
+    const before = sw?.controller ?? null;
+    if (before && before !== controllerAtLoad) {
+      /*
+       * A new worker took over at some earlier point, so this page is already
+       * running against a precache it is not part of. No handover is needed —
+       * the reload IS the whole of the update.
+       *
+       * Asked first, before anything waits. The handover has already been and
+       * gone, so `tookControl` below would sit out its entire timeout waiting
+       * for an event that cannot come again: fifteen seconds of a button that
+       * looks broken, which is how the Free Time questions got tapped four
+       * times each.
+       */
+      markUpdated();
+      location.reload();
       return;
     }
-  }
 
-  /*
-   * No worker at all — the server simply has something newer.
-   *
-   * `location.reload()` alone is NOT enough, and this was observed rather than
-   * theorised: GitHub Pages serves index.html with max-age=600, so a reload
-   * inside that window can be answered from the HTTP cache with exactly the
-   * stale document we are trying to escape. The update would appear to do
-   * nothing, and on the next check it would try again — a quiet reload loop
-   * that never converges.
-   *
-   * Fetching with `cache: 'reload'` forces the network AND rewrites the cached
-   * entry, so the reload immediately after it gets the new shell.
-   */
-  try {
-    await fetch(`${base}/`, { cache: 'reload' });
-  } catch {
-    /* offline: the reload below will simply do nothing, which is correct */
+    const r = await liveRegistration();
+
+    if (r) {
+      /*
+       * Ask the worker to hand over, then RELOAD OURSELVES once it has.
+       *
+       * `applyUpdate(true)` is the plugin's own "skip waiting and reload", and
+       * it is not reliable here: it reloads from a controllerchange listener it
+       * attaches after posting the message, and a worker that skips waiting of
+       * its own accord can have taken control before that listener exists. It
+       * then resolves having done nothing, which is indistinguishable from
+       * having worked. Seen exactly that way — the flag was written, the banner
+       * came back, and the build never changed. So it is asked to skip waiting
+       * and NOT to reload, and the one reload in this function is the one
+       * below, which happens only after the handover is confirmed.
+       */
+      if (!r.waiting) {
+        // Nothing waiting yet: the server has something newer and the worker
+        // has not looked. It is the only thing that can replace the precache.
+        try {
+          await r.update();
+          await settle(r);
+        } catch {
+          /* the checks below still decide what happens; nothing to add here */
+        }
+      }
+      // Asked of the registration rather than remembered from onNeedRefresh,
+      // because that callback cannot fire while the worker skips waiting of its
+      // own accord — which it does, deliberately; see vite.config.ts.
+      if (r.waiting && applyUpdate) {
+        try {
+          await applyUpdate(false);
+        } catch {
+          /* it may already have gone; tookControl below is the real answer */
+        }
+      }
+      if (await tookControl(before)) {
+        markUpdated();
+        location.reload();
+        return;
+      }
+    }
+
+    if (before) {
+      /*
+       * A worker is in charge and would not hand over, so a reload would be
+       * answered out of its precache with the build already running. Say
+       * nothing happened rather than reloading into the same thing and
+       * announcing an update: the banner stays, with a button, and the next
+       * attempt is not blocked because nothing was marked. Same rule as the
+       * sign-in notice — report what did not happen, never a recovery that
+       * cannot occur.
+       */
+      setStatus('ready');
+      return;
+    }
+
+    /*
+     * No worker at all, so the HTTP cache is the only thing in the way.
+     *
+     * Observed before the worker existed: GitHub Pages serves index.html with
+     * max-age=600, so a reload inside that window can be answered from cache
+     * with exactly the stale document we are trying to escape. Fetching with
+     * `cache: 'reload'` forces the network AND rewrites the cached entry, so
+     * the reload immediately after it gets the new shell. This branch is the
+     * only place that reasoning still holds, because it is the only place
+     * where nothing is intercepting the request.
+     */
+    try {
+      await fetch(`${base}/`, { cache: 'reload' });
+    } catch {
+      /* offline: the reload below will simply do nothing, which is correct */
+    }
+    markUpdated();
+    location.reload();
+  } finally {
+    applying = false;
   }
-  location.reload();
 }
 
 /**
@@ -336,7 +462,8 @@ export async function checkAndApply(): Promise<void> {
 
 export function startUpdateWatch(): () => void {
   startedAt = Date.now();
-  hadControllerAtStart = !!navigator.serviceWorker?.controller;
+  controllerAtLoad = navigator.serviceWorker?.controller ?? null;
+  hadControllerAtStart = !!controllerAtLoad;
 
   /**
    * The worker activates as soon as it installs (see vite.config.ts), so this
@@ -352,10 +479,24 @@ export function startUpdateWatch(): () => void {
       hadControllerAtStart = true;
       return;
     }
-    setStatus('ready');
+    // A handover apply() started itself: it is waiting on this very event and
+    // will reload once it resolves. Anything here would only race it.
+    if (applying) return;
+
+    /*
+     * A new build has taken over underneath this page. Its chunks are what is
+     * served now, and the old build's are gone from Pages after a deploy, so
+     * this page is one navigation away from asking for something that no longer
+     * exists anywhere. Reload at a moment where that costs nothing; otherwise
+     * leave the banner, because reloading a page someone is typing into is the
+     * thing 'prompt' registration exists to prevent.
+     */
     if ((document.visibilityState === 'hidden' || atLaunch()) && !justTriedUpdating()) {
-      void apply();
+      markUpdated();
+      location.reload();
+      return;
     }
+    setStatus('ready');
   };
   navigator.serviceWorker?.addEventListener('controllerchange', onControllerChange);
 
@@ -368,7 +509,6 @@ export function startUpdateWatch(): () => void {
       void checkForUpdates({ silent: true });
     },
     onNeedRefresh() {
-      workerWaiting = true;
       setStatus('ready');
       // Two safe moments to take it right now: the app is in the background,
       // where nothing can be lost, or it has only just launched, where nothing

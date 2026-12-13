@@ -256,6 +256,84 @@ Do not "fix" these without talking to Toon first.
 
 ## Traps, found the hard way
 
+- **THE RELOAD THAT INSTALLS AN UPDATE IS ANSWERED BY THE SERVICE WORKER, so it
+  hands back the build it is trying to leave** ([pwa.ts](src/lib/pwa.ts)
+  `apply`, `tookControl`, `controllerAtLoad`). Reported as *"every time I update
+  on my laptop the app's screen goes totally black and it doesn't change. Once I
+  close down the app and reopen it it says that the update was succesful."*
+  **Two config options that cancel each other out.** `registerType: 'prompt'`
+  means vite-plugin-pwa's `onNeedRefresh` fires when it finds a worker sitting
+  in `waiting`; `skipWaiting: true` means one never sits there. So the callback
+  could not fire, `workerWaiting` was permanently false, and the whole "swap in
+  the build already downloaded" path in `apply()` was unreachable. Every update
+  fell through to a bare `location.reload()`. Both decisions were right on their
+  own and were made months apart — 'prompt' to control WHEN the page reloads,
+  skipWaiting to stop installed iOS apps wedging on an old build — and nobody
+  checked them against each other.
+  **And a reload cannot escape a worker.** `location.reload()` and
+  `fetch(base + '/')` both go through the controlling worker and come out of its
+  precache, so while that worker is still the old build the reload returns the
+  old build. It then wrote "just updated" about it, which is why the next launch
+  announced an update that had not happened, and `justTriedUpdating` blocked the
+  retry that might have worked. **Measured: `navigation.type === 'reload'`,
+  page age 0, same entry chunk, twice.**
+  **The file already knew this about its own other half.** `servedEntryScript`
+  carries a paragraph saying `cache: 'no-store'` skips the HTTP cache and still
+  goes through the worker, and that a query parameter is what escapes it. That
+  correction never reached `apply()` ten lines below — this file's most repeated
+  shape, a rule honoured on one code path and missing from its twin.
+  **So the handover is confirmed before anything reloads.** The worker is asked
+  to update, a waiting one is told to skip waiting with `applyUpdate(FALSE)`,
+  and `tookControl` waits for a different worker to be in charge; only then is
+  there a reload, and by then its precache is complete, because a worker cannot
+  activate until install has cached every file in its manifest. **That is the
+  black screen**: a reload landing mid-replacement gets a shell whose chunks
+  resolve to nothing, and this app's HTML is an empty document that renders
+  everything from JavaScript — so nothing renders, and in an installed app
+  window there is no browser error page either.
+  **`applyUpdate(true)` is NOT a reliable reload and must not be trusted as
+  one.** It reloads from a `controllerchange` listener attached AFTER it posts
+  the message, and a worker that skips waiting can take control before that
+  listener exists; it then resolves having done nothing, which is
+  indistinguishable from success. Seen exactly that way mid-fix — the flag was
+  written, the banner came back, the build never changed. There is now one
+  reload in that function and it is ours.
+  **The already-swapped case is answered FIRST, before anything waits.** The
+  worker claims the page as soon as it activates, which can be long before
+  anyone presses Update, so comparing against the controller from the START OF
+  APPLY reports "nothing happened" and strands the page. It is compared against
+  `controllerAtLoad` instead — and asked before `tookControl`, because the
+  handover has already been and gone, so waiting on it sat out the full 15s
+  timeout: fifteen seconds of a button that looks broken, which is how the Free
+  Time questions got tapped four times each. Measured at 2ms afterwards.
+  **A worker that will not hand over now says so.** Reloading would return the
+  same build, so it leaves the banner and its button and marks nothing — the
+  sign-in notice's rule, report what did not happen rather than a recovery that
+  cannot occur. Before, it reloaded and claimed success.
+  **THE HARNESS LESSON IS WORTH AS MUCH AS THE FIX.** `vite preview` serves a
+  stale snapshot of the asset directory: after `npm run build` underneath a
+  running preview, 26 of the new manifest's 127 files answered 404 over HTTP
+  while existing on disk in both `build/` and `.svelte-kit/output/client/`.
+  That is `bad-precaching-response`, so the new worker went
+  `installing -> redundant` and no handover could ever happen — a fault in the
+  server that looks exactly like the app's bug. **Restart the preview server
+  between builds** (`preview_stop` then `preview_start`), which is also a
+  truthful simulation of a deploy: the page survives the gap because it is
+  offline-capable. If a precache ever looks half-populated, fetch every manifest
+  entry and count the non-200s before suspecting anything in this repo.
+  **How to tell whether a reload happened at all, and onto what**:
+  `performance.getEntriesByType('navigation')[0].type`, `performance.now()` for
+  the page's age, and the entry chunk read out of `document.documentElement
+  .outerHTML` — the DOM is the truth here, and `performance.timeOrigin` minus
+  the moment of the tap is what timed the 2ms.
+  **Not unit-testable**, like the rest of this file: the failure lives in the
+  interaction between a built worker, a server and a page, which is why
+  `check:offline` passed throughout. Verified in the browser across four real
+  builds swapped underneath a running page — the automatic at-launch path, the
+  Update button on a page already running against a newer worker, and the
+  refusal path — each confirmed by which entry chunk the page came back on.
+
+
 - **A WRITE THAT CHANGES NOTHING IS A LIE ABOUT WHEN, and it loses the other
   device's edits** (`back`, `finishCompose` in
   [QuickNotes.svelte](src/lib/components/QuickNotes.svelte)). Reported as a
